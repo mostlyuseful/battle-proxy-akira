@@ -154,6 +154,7 @@ type ResponsesStreamTranslator struct {
 	sequence      int
 	output        []ResponseOutputItem
 	textIndex     *int
+	budget        ToolCallBudget
 	calls         map[int]*responsesCallStream // indexed by upstream Chat call index
 }
 
@@ -260,6 +261,9 @@ func (t *ResponsesStreamTranslator) Translate(w io.Writer, event ir.Event) error
 }
 
 func (t *ResponsesStreamTranslator) translateChoice(w io.Writer, choice ChatCompletionChunkChoice) error {
+	if t.finishReason != "" && (len(choice.Delta.ToolCalls) != 0 || choice.FinishReason != nil && *choice.FinishReason != "" && *choice.FinishReason != t.finishReason) {
+		return fmt.Errorf("inconsistent upstream data after finish reason")
+	}
 	if choice.FinishReason != nil && *choice.FinishReason != "" {
 		t.finishReason = *choice.FinishReason
 	}

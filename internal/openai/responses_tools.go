@@ -11,6 +11,47 @@ import (
 
 const functionToolType = "function"
 
+// ToolCallBudget tracks unique calls and decoded argument bytes for one
+// translated response. A repeated final snapshot is not a new fragment.
+type ToolCallBudget struct {
+	ids   map[string]bool
+	bytes int
+}
+
+// Open registers an upstream call before any of its deltas are emitted.
+func (b *ToolCallBudget) Open(id string) error {
+	if b.ids[id] {
+		return errors.New("duplicate upstream function call ID")
+	}
+	if len(b.ids) >= 128 {
+		return errors.New("upstream response exceeds 128 function calls")
+	}
+	if b.ids == nil {
+		b.ids = make(map[string]bool)
+	}
+	b.ids[id] = true
+	return nil
+}
+
+// AddArguments charges one new fragment before buffering it.
+func (b *ToolCallBudget) AddArguments(fragment string) error {
+	if len(fragment) > (8<<20)-b.bytes {
+		return errors.New("upstream function arguments exceed 8 MiB")
+	}
+	b.bytes += len(fragment)
+	return nil
+}
+
+func validateCallFinish(count int, reason string) error {
+	if count == 0 && reason == "tool_calls" {
+		return errors.New("upstream finished with tool_calls but sent none")
+	}
+	if count > 0 && reason != "tool_calls" && responseStatusForFinishReason(reason) != ResponseStatusIncomplete {
+		return errors.New("missing or inconsistent upstream function call finish reason")
+	}
+	return nil
+}
+
 // ChatFunctionCall is the Chat wire shape shared by the Responses translators.
 type ChatFunctionCall struct {
 	ID       string           `json:"id,omitempty"`
@@ -156,25 +197,33 @@ func responseOutputItems(resp ir.Response) ([]ResponseOutputItem, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp.FinishReason == "function_call" || nonNullJSON(resp.Message.Extra["function_call"]) || len(calls) == 0 && resp.FinishReason == "tool_calls" {
+	if resp.FinishReason == "function_call" || nonNullJSON(resp.Message.Extra["function_call"]) {
 		return nil, errors.New("missing or unsupported upstream function calls")
 	}
-	items := make([]ResponseOutputItem, 0, len(calls)+1)
+	if err := validateCallFinish(len(calls), resp.FinishReason); err != nil {
+		return nil, err
+	}
+	var items []ResponseOutputItem
 	if len(calls) == 0 || !resp.Message.ContentNull && !emptyResponseText(resp.Message.Content) {
 		message := responseOutputItemFromIR(resp.Message, resp.FinishReason)
 		message.ID = "msg_" + resp.ID
 		items = append(items, message)
 	}
 	status := responseStatusForFinishReason(resp.FinishReason)
-	ids := make(map[string]bool, len(calls))
+	var budget ToolCallBudget
 	for _, call := range calls {
-		if !completeCallIdentity(call) || ids[call.ID] {
-			return nil, errors.New("invalid or duplicate upstream function call identity")
+		if !completeCallIdentity(call) {
+			return nil, errors.New("invalid upstream function call identity")
+		}
+		if err := budget.Open(call.ID); err != nil {
+			return nil, err
+		}
+		if err := budget.AddArguments(call.Function.Arguments); err != nil {
+			return nil, err
 		}
 		if status == ResponseStatusCompleted && !validCallArguments(call.Function.Arguments) {
 			return nil, errors.New("upstream function call has incomplete or invalid arguments")
 		}
-		ids[call.ID] = true
 		items = append(items, functionOutputItem(resp.ID, len(items), call, status))
 	}
 	return items, nil

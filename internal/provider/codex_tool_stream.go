@@ -15,6 +15,7 @@ type codexStreamCall struct {
 	id, name      string
 	args          strings.Builder
 	done          bool
+	itemStatus    string
 }
 
 func (s *codexStreamState) consumeCallItem(event codexEvent) error {
@@ -33,20 +34,29 @@ func (s *codexStreamState) consumeCallItem(event codexEvent) error {
 	if call == nil || !call.matchesIndex(event.OutputIndex) || call.id != item.CallID || call.name != item.Name || item.Arguments == nil {
 		return errors.New("Codex function item identity mismatch")
 	}
+	if call.itemStatus != "" || (item.Status != openaiapi.ResponseStatusCompleted && item.Status != openaiapi.ResponseStatusIncomplete) {
+		return errors.New("invalid Codex function item completion")
+	}
+	call.itemStatus = item.Status
 	return s.finishArguments(call, *item.Arguments)
 }
 
 func (s *codexStreamState) openCall(item openaiapi.ResponseOutputItem, index *int) (*codexStreamCall, error) {
-	if strings.TrimSpace(item.ID) == "" || strings.TrimSpace(item.CallID) == "" || strings.TrimSpace(item.Name) == "" || s.callIDs[item.CallID] {
+	if strings.TrimSpace(item.ID) == "" || strings.TrimSpace(item.CallID) == "" || strings.TrimSpace(item.Name) == "" {
 		return nil, errors.New("invalid or duplicate Codex function call identity")
+	}
+	if err := s.budget.Open(item.CallID); err != nil {
+		return nil, err
 	}
 	if s.calls == nil {
 		s.calls = make(map[string]*codexStreamCall)
-		s.callIDs = make(map[string]bool)
 	}
 	c := &codexStreamCall{index: len(s.calls), upstreamIndex: index, id: item.CallID, name: item.Name}
-	s.calls[item.ID], s.callIDs[item.CallID] = c, true
+	s.calls[item.ID] = c
 	if item.Arguments != nil {
+		if err := s.budget.AddArguments(*item.Arguments); err != nil {
+			return nil, err
+		}
 		c.args.WriteString(*item.Arguments)
 	}
 	s.deltas = append(s.deltas, openaiapi.ChatFunctionDelta{Index: &c.index, ChatFunctionCall: openaiapi.ChatFunctionCall{
@@ -73,23 +83,28 @@ func (s *codexStreamState) consumeCallArguments(event codexEvent) error {
 	if call.done {
 		return errors.New("Codex sent argument deltas after completion")
 	}
-	s.appendArgs(call, event.Delta)
-	return nil
+	return s.appendArgs(call, event.Delta)
 }
 
-func (s *codexStreamState) appendArgs(call *codexStreamCall, fragment string) {
+func (s *codexStreamState) appendArgs(call *codexStreamCall, fragment string) error {
 	if fragment == "" {
-		return
+		return nil
+	}
+	if err := s.budget.AddArguments(fragment); err != nil {
+		return err
 	}
 	call.args.WriteString(fragment)
 	s.deltas = append(s.deltas, openaiapi.ChatFunctionDelta{Index: &call.index, ChatFunctionCall: openaiapi.ChatFunctionCall{Function: openaiapi.ChatFunctionArgs{Arguments: fragment}}})
+	return nil
 }
 
 func (s *codexStreamState) finishArguments(call *codexStreamCall, args string) error {
 	// Repair a missing entire delta sequence from a snapshot, but do not
 	// conceal a mismatch after emitting any argument bytes to the client.
 	if call.args.Len() == 0 && !call.done {
-		s.appendArgs(call, args)
+		if err := s.appendArgs(call, args); err != nil {
+			return err
+		}
 	}
 	if call.args.String() != args {
 		return errors.New("Codex final function arguments disagree with streamed deltas")
@@ -110,7 +125,7 @@ func (s *codexStreamState) complete(event codexEvent) error {
 	if err := s.completeText(r.Output); err != nil {
 		return err
 	}
-	calls, err := s.completeCalls(r.Output, status == openaiapi.ResponseStatusIncomplete)
+	calls, err := s.completeCalls(r.Output, status)
 	if err != nil {
 		return err
 	}
@@ -167,11 +182,14 @@ func (s *codexStreamState) completeText(items []openaiapi.ResponseOutputItem) er
 	return nil
 }
 
-func (s *codexStreamState) completeCalls(items []openaiapi.ResponseOutputItem, incomplete bool) ([]openaiapi.ChatFunctionCall, error) {
+func (s *codexStreamState) completeCalls(items []openaiapi.ResponseOutputItem, status string) ([]openaiapi.ChatFunctionCall, error) {
 	seen := make(map[string]bool)
 	for i, item := range items {
 		if item.Type != openaiapi.ResponseItemTypeFunctionCall {
 			continue
+		}
+		if status != openaiapi.ResponseStatusIncomplete && (status != openaiapi.ResponseStatusCompleted || item.Status != openaiapi.ResponseStatusCompleted) {
+			return nil, errors.New("Codex function call lacks explicit completion")
 		}
 		if seen[item.ID] || item.Arguments == nil {
 			return nil, errors.New("invalid Codex terminal function item")
@@ -184,6 +202,9 @@ func (s *codexStreamState) completeCalls(items []openaiapi.ResponseOutputItem, i
 				return nil, err
 			}
 			call = opened
+		}
+		if call.itemStatus != "" && call.itemStatus != item.Status {
+			return nil, errors.New("Codex terminal function status changed")
 		}
 		if !call.matchesIndex(&i) || call.id != item.CallID || call.name != item.Name {
 			return nil, errors.New("Codex terminal function identity changed")
@@ -198,7 +219,7 @@ func (s *codexStreamState) completeCalls(items []openaiapi.ResponseOutputItem, i
 	out := make([]openaiapi.ChatFunctionCall, len(s.calls))
 	for _, call := range s.calls {
 		args := call.args.String()
-		if !incomplete && !validCodexCall(call.id, call.name, args) {
+		if status != openaiapi.ResponseStatusIncomplete && !validCodexCall(call.id, call.name, args) {
 			return nil, errors.New("invalid Codex function arguments")
 		}
 		out[call.index] = openaiapi.ChatFunctionCall{ID: call.id, Type: "function", Function: openaiapi.ChatFunctionArgs{Name: call.name, Arguments: args}}

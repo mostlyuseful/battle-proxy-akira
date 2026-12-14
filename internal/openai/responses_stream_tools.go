@@ -2,7 +2,6 @@ package openai
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"sort"
 	"strings"
@@ -48,6 +47,9 @@ func (t *ResponsesStreamTranslator) translateCall(w io.Writer, delta ChatFunctio
 	if fragment == "" {
 		return nil
 	}
+	if err := t.budget.AddArguments(fragment); err != nil {
+		return err
+	}
 	state.arguments.WriteString(fragment)
 	item := t.output[state.outputIndex]
 	return t.writeEvent(w, EventResponseFunctionArgsDelta, responseFunctionArgsDelta{
@@ -59,10 +61,8 @@ func (t *ResponsesStreamTranslator) openCall(w io.Writer, index int, call ChatFu
 	if !completeCallIdentity(call) {
 		return nil, errors.New("upstream function-call delta lacks a supported identity")
 	}
-	for _, existing := range t.calls {
-		if existing.call.ID == call.ID {
-			return nil, errors.New("duplicate upstream function call ID")
-		}
+	if err := t.budget.Open(call.ID); err != nil {
+		return nil, err
 	}
 	call.Function.Arguments = ""
 	state := &responsesCallStream{call: call, outputIndex: len(t.output)}
@@ -83,14 +83,8 @@ func checkCallIdentity(first, next ChatFunctionCall) error {
 }
 
 func (t *ResponsesStreamTranslator) finishCalls(w io.Writer, status string) error {
-	if len(t.calls) == 0 {
-		if t.finishReason == "tool_calls" {
-			return fmt.Errorf("upstream finished with tool_calls but sent none")
-		}
-		return nil
-	}
-	if status == ResponseStatusCompleted && t.finishReason != "tool_calls" {
-		return errors.New("upstream function-call stream is missing a tool_calls finish reason")
+	if err := validateCallFinish(len(t.calls), t.finishReason); err != nil {
+		return err
 	}
 	// Use first-seen output order, independent of upstream call indexes.
 	states := make([]*responsesCallStream, 0, len(t.calls))

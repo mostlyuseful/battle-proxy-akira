@@ -29,13 +29,12 @@ const (
 // CodexResponsesProvider calls the ChatGPT-backed Codex Responses endpoint.
 // The upstream only supports streaming, so Complete buffers its SSE response.
 type CodexResponsesProvider struct {
-	name             string
-	baseURL          *url.URL
-	tokenSource      auth.TokenSource
-	httpClient       *http.Client
-	models           map[string]config.ModelConfig
-	logger           *slog.Logger
-	disableRedirects bool
+	name        string
+	baseURL     *url.URL
+	tokenSource auth.TokenSource
+	httpClient  *http.Client
+	models      map[string]config.ModelConfig
+	logger      *slog.Logger
 }
 
 // NewCodexResponses constructs a ChatGPT-backed Codex provider adapter.
@@ -63,7 +62,7 @@ func NewCodexResponsesWithLogger(name string, cfg config.ProviderConfig, tokenSo
 	}
 	return &CodexResponsesProvider{
 		name: name, baseURL: parsed, tokenSource: tokenSource,
-		httpClient: httpClient, models: cfg.Models, logger: logger, disableRedirects: cfg.DisableRedirects,
+		httpClient: providerHTTPClient(httpClient, cfg.AllowRedirects), models: cfg.Models, logger: logger,
 	}, nil
 }
 
@@ -192,7 +191,7 @@ func (p *CodexResponsesProvider) doResponses(ctx context.Context, req ir.Request
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("originator", codexOriginator)
 
-	httpResp, err := withoutCompletionRedirects(p.httpClient, p.disableRedirects).Do(httpReq)
+	httpResp, err := p.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, classifyNetworkError(p.name, err)
 	}
@@ -311,13 +310,13 @@ func codexAccountID(token string) (string, error) {
 }
 
 type codexStreamState struct {
-	id      string
-	model   string
-	text    strings.Builder
-	final   *ir.Response
-	calls   map[string]*codexStreamCall
-	callIDs map[string]bool
-	deltas  []openaiapi.ChatFunctionDelta // emitted while consuming the current event
+	id     string
+	model  string
+	text   strings.Builder
+	final  *ir.Response
+	calls  map[string]*codexStreamCall
+	budget openaiapi.ToolCallBudget
+	deltas []openaiapi.ChatFunctionDelta // emitted while consuming the current event
 }
 
 type codexEvent struct {

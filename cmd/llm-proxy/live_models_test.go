@@ -175,7 +175,7 @@ func startLiveProxy(t *testing.T, binary string, model liveModel, clientToken st
 		"logging":     map[string]any{"enabled": false, "mode": "off"},
 		"client_auth": map[string]any{"mode": "static_bearer", "tokens_env": "LLM_PROXY_TEST_CLIENT_TOKEN"},
 		"providers": map[string]any{"live": map[string]any{
-			"type": provider, "base_url": model.BaseURL, "disable_redirects": true,
+			"type": provider, "base_url": model.BaseURL, "allow_redirects": false,
 			"auth":   map[string]any{"type": "bearer_env", "env": liveUpstreamTokenEnv},
 			"models": map[string]any{model.Model: map[string]any{"modalities": []string{"text", "image"}}},
 		}},

@@ -3,13 +3,14 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	openaiapi "battle-proxy-akira/internal/openai"
 )
 
 func TestCodexInterleavedFunctionArguments(t *testing.T) {
-	const item = `{"type":"function_call","id":%q,"call_id":%q,"name":"f","arguments":%q}`
+	const item = `{"type":"function_call","id":%q,"call_id":%q,"name":"f","arguments":%q,"status":"completed"}`
 	a, b := fmt.Sprintf(item, "fc_a", "call_a", `{"a":1}`), fmt.Sprintf(item, "fc_b", "call_b", `{"b":2}`)
 	state := codexStreamState{}
 	frames := []string{
@@ -40,6 +41,47 @@ func TestCodexInterleavedFunctionArguments(t *testing.T) {
 
 func codexArgFrame(id string, index int, fragment string) string {
 	return fmt.Sprintf(`{"type":"response.function_call_arguments.delta","item_id":%q,"output_index":%d,"delta":%q}`, id, index, fragment)
+}
+
+func TestCodexRequiresExplicitFunctionCompletion(t *testing.T) {
+	for _, tc := range []struct{ response, item string }{
+		{"", "completed"}, {"completed", ""}, {"completed", "in_progress"}, {"completed", "incomplete"}, {"completed", "failed"},
+	} {
+		var state codexStreamState
+		frame := fmt.Sprintf(`{"type":"response.completed","response":{"status":%q,"output":[{"type":"function_call","id":"fc","call_id":"c","name":"f","arguments":"{}","status":%q}]}}`, tc.response, tc.item)
+		if err := state.consume([]byte(frame)); err == nil || state.final != nil {
+			t.Errorf("accepted response=%q item=%q", tc.response, tc.item)
+		}
+	}
+}
+
+func TestCodexToolBudgetCountsSnapshotsOnce(t *testing.T) {
+	var state codexStreamState
+	args := strings.Repeat(" ", 4<<20)
+	first, err := state.openCall(openaiapi.ResponseOutputItem{ID: "a", CallID: "a", Name: "f", Arguments: &args}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.finishArguments(first, args); err != nil {
+		t.Fatal(err)
+	}
+	second, err := state.openCall(openaiapi.ResponseOutputItem{ID: "b", CallID: "b", Name: "f"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.finishArguments(second, args); err != nil {
+		t.Fatal(err)
+	}
+	third, err := state.openCall(openaiapi.ResponseOutputItem{ID: "c", CallID: "c", Name: "f"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.appendArgs(third, "x"); err == nil || third.args.Len() != 0 {
+		t.Fatal("accepted delta over aggregate argument limit")
+	}
+	if err := state.finishArguments(third, "x"); err == nil {
+		t.Fatal("accepted snapshot over aggregate argument limit")
+	}
 }
 
 func TestCodexRejectsInconsistentToolTerminal(t *testing.T) {

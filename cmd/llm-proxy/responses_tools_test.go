@@ -29,6 +29,7 @@ func TestResponsesToolCLIRoundtrip(t *testing.T) {
 		chunks []string
 	}{
 		{"missing-finish", []string{partial, sse.DoneData}},
+		{"conflicting-finish", []string{partial, `{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"content_filter"}]}`, finish, sse.DoneData}},
 		{"invalid-fragment", []string{partial, `{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":99}}]}}]}`, finish, sse.DoneData}},
 		{"truncated-arguments", []string{partial, finish, sse.DoneData}},
 		{"transport-interrupted", []string{partial}},

@@ -28,7 +28,6 @@ type OpenAICompatibleProvider struct {
 	httpClient       *http.Client
 	models           map[string]config.ModelConfig
 	logger           *slog.Logger
-	disableRedirects bool
 	discoveredModels []ir.Model
 	discoveredMu     sync.Mutex
 }
@@ -57,13 +56,12 @@ func NewOpenAICompatibleWithLogger(name string, cfg config.ProviderConfig, token
 		logger.Info("openai-compatible provider initialized", "provider", name, "base_url", parsed.String(), "models", len(cfg.Models))
 	}
 	return &OpenAICompatibleProvider{
-		name:             name,
-		baseURL:          parsed,
-		tokenSource:      tokenSource,
-		httpClient:       httpClient,
-		models:           cfg.Models,
-		logger:           logger,
-		disableRedirects: cfg.DisableRedirects,
+		name:        name,
+		baseURL:     parsed,
+		tokenSource: tokenSource,
+		httpClient:  providerHTTPClient(httpClient, cfg.AllowRedirects),
+		models:      cfg.Models,
+		logger:      logger,
 	}, nil
 }
 
@@ -247,9 +245,7 @@ func (p *OpenAICompatibleProvider) doChatCompletion(ctx context.Context, req ir.
 		httpReq.Header.Set("Accept", "application/json")
 	}
 
-	// A redirect can replay a model request (307/308) or send it to an
-	// unexpected endpoint. Only issue the completion POST to the configured URL.
-	httpResp, err := withoutCompletionRedirects(p.httpClient, p.disableRedirects).Do(httpReq)
+	httpResp, err := p.httpClient.Do(httpReq)
 	if err != nil {
 		if p.logger != nil {
 			p.logger.Warn("upstream chat completion request failed", "provider", p.name, "model", req.Model, "stream", stream, "error", err)
@@ -262,8 +258,10 @@ func (p *OpenAICompatibleProvider) doChatCompletion(ctx context.Context, req ir.
 	return httpResp, nil
 }
 
-func withoutCompletionRedirects(client *http.Client, disabled bool) *http.Client {
-	if !disabled {
+// Keep the policy local to this provider, even when the transport is shared.
+// 307/308 redirects can replay the entire request body at a different origin.
+func providerHTTPClient(client *http.Client, allowRedirects bool) *http.Client {
+	if allowRedirects {
 		return client
 	}
 	isolated := *client

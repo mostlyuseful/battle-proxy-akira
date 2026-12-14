@@ -154,7 +154,7 @@ Map of upstream provider name to `ProviderConfig`.
 |----------|-----------------------------------|----------|----------------------------------------------|
 | `type`   | string                            | yes      | `openai_compatible` or `codex_responses`.    |
 | `base_url` | string                          | yes      | Absolute `http(s)://...` URL.                |
-| `disable_redirects` | bool                   | no       | Do not follow upstream model completion redirects (default `false`). |
+| `allow_redirects` | bool                   | no       | Follow redirects for model discovery and completion requests (default `false`). |
 | `auth`   | `AuthConfig`                      | yes      | How to fetch the upstream token.             |
 | `models` | map<string, `ModelConfig`>        | conditional | Required for `codex_responses`; OpenAI-compatible providers may discover models. |
 
@@ -347,6 +347,11 @@ transport path, not a claim that other APIs/adapters interpret those fields.
 Non-streaming Chat responses still expose only the first completion choice;
 multiple tool calls within that choice are supported.
 
+**Fallback privacy:** A retry on another provider can send the entire request
+to that provider, including images, tool results and opaque message fields
+such as vendor metadata or reasoning history. Only group providers authorized
+to receive the same data. Otherwise pin the request to one provider.
+
 Streaming Chat SSE data is passed through unchanged, including interleaved
 argument fragments and call indices. The **client** assembles arguments, executes
 only its permitted tools, and sends results as `role: "tool"` messages with the
@@ -379,6 +384,13 @@ images, server-side history (`previous_response_id` / `conversation`), and
 reasoning items or summaries are not supported. Use an upstream model that
 accepts ordinary stateless Chat tool-history replay without vendor-specific
 continuation state.
+
+When translating Responses or Codex tool output, the proxy accepts at most
+128 calls and 8 MiB of decoded argument strings combined per response.
+Exceeding either limit fails translation. These are not HTTP body limits
+and do not apply to transparent Chat-to-Chat forwarding. Completed calls
+require Chat `finish_reason: "tool_calls"` or a completed Codex response
+with completed function items. Length-limited output remains incomplete.
 
 Offline production-path regression tests (no real model or credentials):
 
@@ -430,9 +442,12 @@ Each case uses at most two model requests (16 total), with bounded time/output,
 no retries, fallback, discovery or upstream redirects, and stops on the first
 failure. The test sets `store: false`, disables proxy request logging, and does
 not print provider bodies or tokens. The provider still receives the generated
-fixture and may apply its own data-retention policies. The provider option
-`disable_redirects` is enabled by the live suite; it defaults to false for
-existing provider configurations.
+fixture and may apply its own data-retention policies.
+
+**Redirect policy:** Redirects are now blocked by default, including for
+existing configurations. Prefer the final upstream URL. Only set
+`"allow_redirects": true` on a provider if all redirect targets are trusted:
+307/308 can replay the entire request body. The live suite keeps redirects off.
 
 ---
 
