@@ -54,6 +54,7 @@ func TestLoadValidConfig(t *testing.T) {
 				},
 				"models": {
 					"gpt-5.2": {
+						"reasoning_effort": "minimal",
 						"modalities": ["text", "image"]
 					}
 				}
@@ -84,8 +85,20 @@ func TestLoadValidConfig(t *testing.T) {
 	if got := cfg.Providers["openai_api"].Models["gpt-5.2"].Modalities; len(got) != 2 || got[0] != "text" || got[1] != "image" {
 		t.Fatalf("modalities = %#v", got)
 	}
+	if cfg.Providers["openai_api"].Models["gpt-5.2"].ReasoningEffort != "minimal" {
+		t.Fatal("model reasoning default lost")
+	}
 	if !cfg.SyntheticModels["coding"].Expose {
 		t.Fatal("synthetic coding model should be exposed")
+	}
+}
+
+func TestInvalidReasoningDefault(t *testing.T) {
+	for _, raw := range []string{`null`, `""`, `"HIGH"`, `"unknown"`, `1`} {
+		path := writeTempConfig(t, `{"providers":{"p":{"models":{"m":{"reasoning_effort":`+raw+`}}}}}`)
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "reasoning_effort") {
+			t.Errorf("expected reasoning_effort validation for %s, got %v", raw, err)
+		}
 	}
 }
 

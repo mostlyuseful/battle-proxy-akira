@@ -227,6 +227,16 @@ func (p *OpenAICompatibleProvider) doChatCompletion(ctx context.Context, req ir.
 		return nil, &Error{Code: ErrorInvalidRequest, Retryable: false, Provider: p.name}
 	}
 	chatReq.Stream = stream
+	effort, err := ir.ResolveReasoningEffort(req.Extra, p.models[req.Model].ReasoningEffort)
+	if err != nil {
+		return nil, &Error{Code: ErrorInvalidRequest, Provider: p.name}
+	}
+	if effort != "" {
+		if chatReq.Extra == nil {
+			chatReq.Extra = make(map[string]json.RawMessage)
+		}
+		chatReq.Extra["reasoning_effort"], _ = json.Marshal(effort)
+	}
 
 	body, err := json.Marshal(chatReq)
 	if err != nil {

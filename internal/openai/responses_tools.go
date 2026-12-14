@@ -270,9 +270,12 @@ func responsesChatOptions(fields map[string]json.RawMessage) (map[string]json.Ra
 	}
 	if reasoning, ok := out["reasoning"]; ok {
 		var fields map[string]json.RawMessage
-		var effort string
-		if json.Unmarshal(reasoning, &fields) != nil || len(fields) != 1 || json.Unmarshal(fields["effort"], &effort) != nil || strings.TrimSpace(effort) == "" {
-			return nil, errors.New("responses reasoning supports only a non-empty effort")
+		if json.Unmarshal(reasoning, &fields) != nil || len(fields) != 1 || fields["effort"] == nil {
+			return nil, errors.New("responses reasoning supports only effort")
+		}
+		var effort ir.ReasoningEffort
+		if err := json.Unmarshal(fields["effort"], &effort); err != nil {
+			return nil, err
 		}
 		out["reasoning_effort"] = fields["effort"]
 		delete(out, "reasoning")

@@ -29,7 +29,7 @@ func TestCodexToolMatrixOffline(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	runLiveModelMatrix(t, buildProxyTestBinary(t), []liveModel{{BaseURL: upstream.URL + "/backend-api/codex", Model: "fixture-codex", Provider: "codex_responses", token: token}})
+	runLiveModelMatrix(t, buildProxyTestBinary(t), []liveModel{{BaseURL: upstream.URL + "/backend-api/codex", Model: "fixture-codex", Provider: "codex_responses", Thinking: "xhigh", token: token}})
 	if count.Load() != 8 {
 		t.Errorf("expected eight Codex calls, got %d", count.Load())
 	}
@@ -37,6 +37,8 @@ func TestCodexToolMatrixOffline(t *testing.T) {
 
 type codexFixtureRequest struct {
 	Model, Instructions string
+	Reasoning           struct{ Effort string }
+	FlatEffort          json.RawMessage `json:"reasoning_effort"`
 	Stream, Store       bool
 	Choice              string `json:"tool_choice"`
 	Parallel            *bool  `json:"parallel_tool_calls"`
@@ -53,7 +55,7 @@ type codexFixtureRequest struct {
 }
 
 func (r codexFixtureRequest) validOptions() bool {
-	return r.Model == "fixture-codex" && r.Stream && !r.Store && r.Instructions != "" && r.Parallel != nil && !*r.Parallel && len(r.Tools) == 1 && r.Tools[0].Type == "function" && r.Tools[0].Name == "record_color"
+	return r.Reasoning.Effort == "xhigh" && r.FlatEffort == nil && r.Model == "fixture-codex" && r.Stream && !r.Store && r.Instructions != "" && r.Parallel != nil && !*r.Parallel && len(r.Tools) == 1 && r.Tools[0].Type == "function" && r.Tools[0].Name == "record_color"
 }
 
 func serveCodexToolFixture(w http.ResponseWriter, r *http.Request) error {

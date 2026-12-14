@@ -66,6 +66,9 @@ func TestCodexResponsesCompletePostsStreamingResponsesRequest(t *testing.T) {
 	if captured["stream"] != true || captured["store"] != false || captured["instructions"] != "Be terse." {
 		t.Fatalf("request flags/instructions = %#v", captured)
 	}
+	if _, ok := captured["reasoning"]; ok {
+		t.Fatal("unset effort should leave the upstream default intact")
+	}
 	if _, ok := captured["max_output_tokens"]; ok {
 		t.Fatal("request unexpectedly contains max_output_tokens")
 	}
@@ -74,6 +77,31 @@ func TestCodexResponsesCompletePostsStreamingResponsesRequest(t *testing.T) {
 	image := content[1].(map[string]any)
 	if image["type"] != "input_image" || image["image_url"] != "data:image/png;base64,AA==" {
 		t.Fatalf("image part = %#v", image)
+	}
+}
+
+func TestCodexModelReasoningDefault(t *testing.T) {
+	got := make(chan string, 2)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Reasoning struct{ Effort string } }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		got <- body.Reasoning.Effort
+		writeCodexEvent(t, w, "response.completed", codexCompletedEvent("r", "gpt-codex", "ok"))
+	}))
+	defer upstream.Close()
+	p := newCodexTestProvider(t, upstream, codexTestJWT(t, "fixture"))
+	p.models["gpt-codex"] = config.ModelConfig{Modalities: []string{"text"}, ReasoningEffort: "medium"}
+	req := textCodexRequest()
+	for _, want := range []string{"medium", "none"} {
+		if _, err := p.Complete(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		if effort := <-got; effort != want {
+			t.Fatalf("got %q, want %q", effort, want)
+		}
+		req.Extra = map[string]json.RawMessage{"reasoning_effort": json.RawMessage(`"none"`)}
 	}
 }
 

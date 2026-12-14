@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+
+	"battle-proxy-akira/internal/ir"
 )
 
 const (
@@ -97,7 +99,8 @@ type AuthConfig struct {
 
 // ModelConfig describes configured model capabilities.
 type ModelConfig struct {
-	Modalities []string `json:"modalities"`
+	Modalities      []string           `json:"modalities"`
+	ReasoningEffort ir.ReasoningEffort `json:"reasoning_effort,omitempty"`
 }
 
 // SyntheticModelConfig describes an exposed model alias and fallback pool.
@@ -263,20 +266,7 @@ func (c Config) Validate() error {
 		if provider.Type == ProviderTypeCodexResponses && len(provider.Models) == 0 {
 			problems = append(problems, path+".models must contain at least one model for codex_responses")
 		}
-		for modelName, model := range provider.Models {
-			modelPath := path + ".models." + modelName
-			if strings.TrimSpace(modelName) == "" {
-				problems = append(problems, path+".models contains an empty model name")
-			}
-			if len(model.Modalities) == 0 {
-				problems = append(problems, modelPath+".modalities must contain at least one modality")
-			}
-			for _, modality := range model.Modalities {
-				if modality != "text" && modality != "image" {
-					problems = append(problems, modelPath+".modalities may only contain text or image")
-				}
-			}
-		}
+		problems = append(problems, validateModels(path, provider.Models)...)
 	}
 
 	for alias, synthetic := range c.SyntheticModels {
@@ -325,6 +315,28 @@ func (c Config) Validate() error {
 		return ValidationError{Problems: problems}
 	}
 	return nil
+}
+
+func validateModels(path string, models map[string]ModelConfig) []string {
+	var problems []string
+	for modelName, model := range models {
+		modelPath := path + ".models." + modelName
+		if strings.TrimSpace(modelName) == "" {
+			problems = append(problems, path+".models contains an empty model name")
+		}
+		if model.ReasoningEffort != "" && !model.ReasoningEffort.Valid() {
+			problems = append(problems, modelPath+".reasoning_effort is invalid")
+		}
+		if len(model.Modalities) == 0 {
+			problems = append(problems, modelPath+".modalities must contain at least one modality")
+		}
+		for _, modality := range model.Modalities {
+			if modality != "text" && modality != "image" {
+				problems = append(problems, modelPath+".modalities may only contain text or image")
+			}
+		}
+	}
+	return problems
 }
 
 func ensureMaps(c *Config) {

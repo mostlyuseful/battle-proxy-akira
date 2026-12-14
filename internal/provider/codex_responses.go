@@ -164,7 +164,7 @@ func (p *CodexResponsesProvider) Models(ctx context.Context) ([]ir.Model, error)
 func (p *CodexResponsesProvider) Health(ctx context.Context) error { return ctx.Err() }
 
 func (p *CodexResponsesProvider) doResponses(ctx context.Context, req ir.Request) (*http.Response, error) {
-	payload, err := codexRequestFromIR(req)
+	payload, err := codexRequestFromIR(req, p.models[req.Model].ReasoningEffort)
 	if err != nil {
 		return nil, &Error{Code: ErrorInvalidRequest, Provider: p.name}
 	}
@@ -218,7 +218,12 @@ func (p *CodexResponsesProvider) sendEvent(ctx context.Context, out chan<- ir.Ev
 	}
 }
 
+type codexReasoning struct {
+	Effort ir.ReasoningEffort `json:"effort"`
+}
+
 type codexRequest struct {
+	Reasoning    *codexReasoning `json:"reasoning,omitempty"`
 	Model        string          `json:"model"`
 	Instructions string          `json:"instructions"`
 	Input        []any           `json:"input"`
@@ -244,13 +249,20 @@ type codexContentPart struct {
 	Detail   string `json:"detail,omitempty"`
 }
 
-func codexRequestFromIR(req ir.Request) (codexRequest, error) {
+func codexRequestFromIR(req ir.Request, defaultEffort ir.ReasoningEffort) (codexRequest, error) {
 	if strings.TrimSpace(req.Model) == "" || len(req.Messages) == 0 {
 		return codexRequest{}, errors.New("model and messages are required")
 	}
 	options, err := codexFunctionOptions(req.Extra)
 	if err != nil {
 		return codexRequest{}, err
+	}
+	effort, err := ir.ResolveReasoningEffort(req.Extra, defaultEffort)
+	if err != nil {
+		return codexRequest{}, err
+	}
+	if effort != "" {
+		options.Reasoning = &codexReasoning{Effort: effort}
 	}
 	var instructions []string
 	input := make([]any, 0, len(req.Messages))

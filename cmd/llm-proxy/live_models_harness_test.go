@@ -22,6 +22,12 @@ func TestLiveModelConfig(t *testing.T) {
 	if models, err := loadLiveModels(profiles, resolve); err != nil || len(models) != 2 || models[0].Thinking != "high" {
 		t.Fatalf("valid config rejected: %v", err)
 	}
+	for _, level := range []string{"none", "minimal", "low", "medium", "high", "xhigh"} {
+		profile := `[{"provider":"codex_responses",` + strings.Replace(good[1:], "high", level, 1) + `]`
+		if _, err := loadLiveModels(profile, resolve); err != nil {
+			t.Errorf("Codex thinking=%s: %v", level, err)
+		}
+	}
 	for _, tc := range []struct{ name, config string }{
 		{"missing", ""},
 		{"duplicate", `[` + good + `,` + good + `]`},

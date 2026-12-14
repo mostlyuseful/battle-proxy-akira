@@ -12,7 +12,7 @@ import (
 
 func codexFunctionOptions(extra map[string]json.RawMessage) (codexRequest, error) {
 	var req codexRequest
-	for _, key := range []string{"functions", "function_call", "reasoning", "reasoning_effort", "previous_response_id", "conversation"} {
+	for _, key := range []string{"functions", "function_call", "reasoning", "previous_response_id", "conversation"} {
 		if _, ok := extra[key]; ok {
 			return req, fmt.Errorf("codex_responses does not support %s", key)
 		}

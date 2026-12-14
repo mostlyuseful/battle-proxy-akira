@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"battle-proxy-akira/internal/ir"
 	"battle-proxy-akira/internal/sse"
 )
 
@@ -29,11 +30,11 @@ const liveTool = "record_color"
 const liveToolSchema = `{"name":"record_color","description":"Record the dominant color of the image provided by the user.","parameters":{"type":"object","properties":{"color":{"type":"string","enum":["red","blue","green","yellow"]}},"required":["color"],"additionalProperties":false},"strict":true}`
 
 type liveModel struct {
-	BaseURL  string `json:"base_url"`
-	Model    string `json:"model"`
-	TokenEnv string `json:"token_env"`
-	Thinking string `json:"thinking,omitempty"`
-	Provider string `json:"provider,omitempty"`
+	BaseURL  string             `json:"base_url"`
+	Model    string             `json:"model"`
+	TokenEnv string             `json:"token_env"`
+	Thinking ir.ReasoningEffort `json:"thinking,omitempty"`
+	Provider string             `json:"provider,omitempty"`
 	token    string
 }
 
@@ -75,7 +76,7 @@ func loadLiveModels(config string, lookup func(string) (string, bool)) ([]liveMo
 	for i := range models {
 		m := &models[i]
 		if !validLiveTarget(*m) {
-			return nil, fmt.Errorf("invalid live model profile %d: require model, token_env, a plain HTTPS base_url (or loopback HTTP), and optional thinking=high", i+1)
+			return nil, fmt.Errorf("invalid live model profile %d: require model, token_env, a plain HTTPS base_url (or loopback HTTP), and optional thinking level", i+1)
 		}
 		key := [2]string{m.BaseURL, m.Model}
 		if seen[key] {
@@ -99,13 +100,10 @@ func validLiveTarget(m liveModel) bool {
 	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
 		return false
 	}
-	if m.Provider == "codex_responses" && m.Thinking != "" {
-		return false
-	}
 	if m.Provider != "" && m.Provider != "openai_compatible" && m.Provider != "codex_responses" {
 		return false
 	}
-	return m.Model != "" && strings.TrimSpace(m.Model) == m.Model && validLiveEnvName(m.TokenEnv) && (m.Thinking == "" || m.Thinking == "high")
+	return m.Model != "" && strings.TrimSpace(m.Model) == m.Model && validLiveEnvName(m.TokenEnv) && (m.Thinking == "" || m.Thinking.Valid())
 }
 
 func validLiveEnvName(name string) bool {
@@ -242,7 +240,7 @@ func liveInitialRequest(model liveModel, imageURL string, api liveAPI, stream bo
 	request["max_output_tokens"] = 2048
 	request["tools"] = json.RawMessage(`[{"type":"function",` + liveToolSchema[1:] + `]`)
 	if model.Thinking != "" {
-		request["reasoning"] = map[string]string{"effort": model.Thinking}
+		request["reasoning"] = map[string]ir.ReasoningEffort{"effort": model.Thinking}
 	}
 	return request, "input", []any{map[string]any{"role": "user", "content": []any{
 		map[string]any{"type": "input_text", "text": prompt}, map[string]any{"type": "input_image", "image_url": imageURL},

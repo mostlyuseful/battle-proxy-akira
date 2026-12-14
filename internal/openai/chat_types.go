@@ -251,6 +251,9 @@ func (r ChatCompletionRequest) ToIR() (ir.Request, error) {
 		return ir.Request{}, errors.New("chat completion request messages must not be empty")
 	}
 
+	if _, err := ir.ResolveReasoningEffort(r.Extra, ""); err != nil {
+		return ir.Request{}, err
+	}
 	messages := make([]ir.Message, 0, len(r.Messages))
 	for i, message := range r.Messages {
 		if message.Role == "" {

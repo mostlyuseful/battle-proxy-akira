@@ -163,6 +163,7 @@ Map of upstream provider name to `ProviderConfig`.
 | Field       | Type     | Required | Notes                                   |
 |-------------|----------|----------|-----------------------------------------|
 | `modalities`| string[] | yes      | Subset of `text` and/or `image`.        |
+| `reasoning_effort` | string | no | Default effort for this concrete model. Omit to use the upstream default. |
 
 Example:
 
@@ -174,7 +175,7 @@ Example:
       "base_url": "https://api.openai.com/v1",
       "auth": { "type": "bearer_env", "env": "OPENAI_API_KEY" },
       "models": {
-        "gpt-5.2":      { "modalities": ["text", "image"] },
+        "gpt-5.2":      { "modalities": ["text", "image"], "reasoning_effort": "medium" },
         "gpt-5-mini":   { "modalities": ["text"] }
       }
       // Or omit `models` and the proxy will discover them from GET /models.
@@ -187,7 +188,7 @@ For ChatGPT subscription-backed Codex models, use the dedicated Responses
 adapter. It decodes `ChatGPT-Account-ID` from the access-token JWT, always
 streams from the Codex backend, and buffers when the downstream request is
 non-streaming. It supports stateless native function calls and string tool
-results. Thinking options, reasoning history, and built-in tools are not supported.
+results. Reasoning effort is supported; reasoning history and built-in tools are not.
 
 ```jsonc
 {
@@ -336,7 +337,7 @@ secret redaction applied. For multi-request session stitching, send an optional
 |-----------------------|------------------------------|
 | `/v1/chat/completions` → `openai_compatible` | Supported for streaming and non-streaming transport, subject to upstream model capabilities. |
 | `/v1/responses` → `openai_compatible` | Stateless function tools with text and `input_image.image_url`, streaming and non-streaming. Uses the upstream **Chat Completions** endpoint; does not require the upstream Responses API. |
-| Chat or Responses → `codex_responses` | Text/image and stateless function-tool roundtrips in both modes. Upstream Codex Responses always streams. Thinking options and reasoning replay are unsupported. |
+| Chat or Responses → `codex_responses` | Text/image and stateless function-tool roundtrips in both modes. Upstream Codex Responses always streams. Reasoning effort is supported; reasoning replay is not. |
 
 The Chat path preserves `tools`, `tool_choice`, `parallel_tool_calls`, message
 `tool_calls`, `tool_call_id`, `name`, function names/argument strings and explicit
@@ -361,15 +362,20 @@ only before the first client-visible event. After a tool delta, the proxy emits
 `stream_interrupted` and closes without switching providers. Clients should not
 execute incomplete calls or automatically repeat external tool side effects.
 
-Keep the model route and thinking setting separate. For an upstream that supports
-it, send the Chat parameter `"reasoning_effort": "high"`; it is forwarded as-is,
-not appended to the model ID. The proxy does not negotiate or validate a model's
-tool/reasoning capabilities: an upstream HTTP 400 is surfaced as an OpenAI-style
-`invalid_request`, not retried with the parameter removed. The proxy cannot tell
-whether a model honors the setting when the upstream returns success. No new
-`:high` alias is introduced. On Responses, the equivalent is
-`"reasoning": {"effort": "high"}`; the proxy translates it to Chat
-`reasoning_effort`.
+**Reasoning effort:** Set `reasoning_effort` under
+`providers.<provider>.models.<model>`, not on an alias or in the model ID.
+Override it per request with `"reasoning_effort": "high"` on Chat or
+`"reasoning": {"effort": "high"}` on Responses. For either endpoint, the
+proxy sends `reasoning_effort` to OpenAI-compatible Chat upstreams and
+`reasoning.effort` to Codex.
+
+Accepted levels are `none`, `minimal`, `low`, `medium`, `high`, and `xhigh`.
+An explicit value (including `none`) applies to every attempt. Otherwise each
+fallback candidate uses its own model default. With neither setting, the
+proxy omits the option. Invalid levels fail config loading or return HTTP 400.
+Not all models support every level. Upstream HTTP 400 is surfaced as
+`invalid_request` without retrying at a lower level. A successful response
+does not prove the model honored the setting.
 
 For Responses tool dialogs, send flat `type: "function"` tool definitions.
 `tool_choice` supports `auto`, `required`, `none`, or a named function;
@@ -417,11 +423,12 @@ run, export `LLM_PROXY_LIVE_MODELS` as a JSON list of up to two model profiles.
 Use each upstream's final API base URL (including `/v1` where required) and
 exact model ID. A profile holds only a **variable name** (`token_env`), never
 its secret. Inject bearer tokens from your environment or secret manager, not
-from a repo file or a literal in the test command. Set `"thinking":"high"`
-only for a model known to accept it through Chat Completions. A Codex
+from a repo file or a literal in the test command. The optional `thinking`
+field accepts the same six levels on both adapters. Use a level supported
+by the target model. A Codex
 subscription profile sets `"provider":"codex_responses"`, uses
 `"base_url":"https://chatgpt.com/backend-api/codex"`, and names an environment
-variable holding a Codex access-token JWT. Omit `thinking` for Codex.
+variable holding a Codex access-token JWT.
 
 ```bash
 # Illustrative profiles; replace the URLs, model IDs and token variable names.
