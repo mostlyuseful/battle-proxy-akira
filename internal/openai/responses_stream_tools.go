@@ -9,7 +9,7 @@ import (
 )
 
 type responsesCallStream struct {
-	call        chatFunctionCall
+	call        ChatFunctionCall
 	outputIndex int
 	arguments   strings.Builder
 }
@@ -29,7 +29,7 @@ type responseFunctionArgsDone struct {
 	Arguments   string `json:"arguments"`
 }
 
-func (t *ResponsesStreamTranslator) translateCall(w io.Writer, delta chatFunctionDelta) error {
+func (t *ResponsesStreamTranslator) translateCall(w io.Writer, delta ChatFunctionDelta) error {
 	if delta.Index == nil || *delta.Index < 0 {
 		return errors.New("upstream function-call delta is missing its index")
 	}
@@ -37,11 +37,11 @@ func (t *ResponsesStreamTranslator) translateCall(w io.Writer, delta chatFunctio
 	state := t.calls[index]
 	if state == nil {
 		var err error
-		state, err = t.openCall(w, index, delta.chatFunctionCall)
+		state, err = t.openCall(w, index, delta.ChatFunctionCall)
 		if err != nil {
 			return err
 		}
-	} else if err := checkCallIdentity(state.call, delta.chatFunctionCall); err != nil {
+	} else if err := checkCallIdentity(state.call, delta.ChatFunctionCall); err != nil {
 		return err
 	}
 	fragment := delta.Function.Arguments
@@ -55,7 +55,7 @@ func (t *ResponsesStreamTranslator) translateCall(w io.Writer, delta chatFunctio
 	})
 }
 
-func (t *ResponsesStreamTranslator) openCall(w io.Writer, index int, call chatFunctionCall) (*responsesCallStream, error) {
+func (t *ResponsesStreamTranslator) openCall(w io.Writer, index int, call ChatFunctionCall) (*responsesCallStream, error) {
 	if !completeCallIdentity(call) {
 		return nil, errors.New("upstream function-call delta lacks a supported identity")
 	}
@@ -75,7 +75,7 @@ func (t *ResponsesStreamTranslator) openCall(w io.Writer, index int, call chatFu
 	return state, t.writeItem(w, EventResponseOutputItemAdded, state.outputIndex, item)
 }
 
-func checkCallIdentity(first, next chatFunctionCall) error {
+func checkCallIdentity(first, next ChatFunctionCall) error {
 	if next.ID != "" && next.ID != first.ID || next.Type != "" && next.Type != first.Type || next.Function.Name != "" && next.Function.Name != first.Function.Name {
 		return errors.New("upstream function-call identity changed within one index")
 	}

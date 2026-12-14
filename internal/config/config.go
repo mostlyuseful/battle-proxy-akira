@@ -80,7 +80,7 @@ type ClientAuthConfig struct {
 type ProviderConfig struct {
 	Type             string                 `json:"type"`
 	BaseURL          string                 `json:"base_url"`
-	DisableRedirects bool                   `json:"disable_redirects,omitempty"` // Chat completion POSTs only.
+	DisableRedirects bool                   `json:"disable_redirects,omitempty"` // Model completion POSTs only.
 	Auth             AuthConfig             `json:"auth"`
 	Models           map[string]ModelConfig `json:"models"`
 }

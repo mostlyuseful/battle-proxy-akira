@@ -33,6 +33,7 @@ type liveModel struct {
 	Model    string `json:"model"`
 	TokenEnv string `json:"token_env"`
 	Thinking string `json:"thinking,omitempty"`
+	Provider string `json:"provider,omitempty"`
 	token    string
 }
 
@@ -98,6 +99,12 @@ func validLiveTarget(m liveModel) bool {
 	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
 		return false
 	}
+	if m.Provider == "codex_responses" && m.Thinking != "" {
+		return false
+	}
+	if m.Provider != "" && m.Provider != "openai_compatible" && m.Provider != "codex_responses" {
+		return false
+	}
 	return m.Model != "" && strings.TrimSpace(m.Model) == m.Model && validLiveEnvName(m.TokenEnv) && (m.Thinking == "" || m.Thinking == "high")
 }
 
@@ -160,11 +167,15 @@ func runLiveModelMatrix(t *testing.T, binary string, models []liveModel) {
 
 func startLiveProxy(t *testing.T, binary string, model liveModel, clientToken string) string {
 	t.Helper()
+	provider := model.Provider
+	if provider == "" {
+		provider = "openai_compatible"
+	}
 	cfg := map[string]any{
 		"logging":     map[string]any{"enabled": false, "mode": "off"},
 		"client_auth": map[string]any{"mode": "static_bearer", "tokens_env": "LLM_PROXY_TEST_CLIENT_TOKEN"},
 		"providers": map[string]any{"live": map[string]any{
-			"type": "openai_compatible", "base_url": model.BaseURL, "disable_redirects": true,
+			"type": provider, "base_url": model.BaseURL, "disable_redirects": true,
 			"auth":   map[string]any{"type": "bearer_env", "env": liveUpstreamTokenEnv},
 			"models": map[string]any{model.Model: map[string]any{"modalities": []string{"text", "image"}}},
 		}},

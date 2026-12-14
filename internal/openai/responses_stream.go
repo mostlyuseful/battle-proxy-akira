@@ -52,13 +52,14 @@ type ChatCompletionChunkChoice struct {
 type ChatCompletionChunkDelta struct {
 	Role         string              `json:"role,omitempty"`
 	Content      string              `json:"content,omitempty"`
-	ToolCalls    []chatFunctionDelta `json:"tool_calls,omitempty"`
+	ToolCalls    []ChatFunctionDelta `json:"tool_calls,omitempty"`
 	FunctionCall json.RawMessage     `json:"function_call,omitempty"`
 }
 
-type chatFunctionDelta struct {
+// ChatFunctionDelta adds the per-choice tool index to a Chat function fragment.
+type ChatFunctionDelta struct {
 	Index *int `json:"index"`
-	chatFunctionCall
+	ChatFunctionCall
 }
 
 // ParseChatCompletionChunk decodes an upstream Chat Completions streaming chunk.

@@ -154,7 +154,7 @@ Map of upstream provider name to `ProviderConfig`.
 |----------|-----------------------------------|----------|----------------------------------------------|
 | `type`   | string                            | yes      | `openai_compatible` or `codex_responses`.    |
 | `base_url` | string                          | yes      | Absolute `http(s)://...` URL.                |
-| `disable_redirects` | bool                   | no       | Do not follow upstream Chat completion redirects (`openai_compatible`; default `false`). |
+| `disable_redirects` | bool                   | no       | Do not follow upstream model completion redirects (default `false`). |
 | `auth`   | `AuthConfig`                      | yes      | How to fetch the upstream token.             |
 | `models` | map<string, `ModelConfig`>        | conditional | Required for `codex_responses`; OpenAI-compatible providers may discover models. |
 
@@ -186,7 +186,8 @@ Example:
 For ChatGPT subscription-backed Codex models, use the dedicated Responses
 adapter. It decodes `ChatGPT-Account-ID` from the access-token JWT, always
 streams from the Codex backend, and buffers when the downstream request is
-non-streaming. Tools and reasoning items are not supported by this adapter.
+non-streaming. It supports stateless native function calls and string tool
+results. Thinking options, reasoning history, and built-in tools are not supported.
 
 ```jsonc
 {
@@ -207,9 +208,9 @@ non-streaming. Tools and reasoning items are not supported by this adapter.
 }
 ```
 
-The adapter forwards text and image messages through the Responses API. It
-omits output-token limits rejected by the Codex backend and does not forward
-unknown endpoint-specific request fields.
+The adapter forwards text, image inputs, and function-tool history through the
+Codex Responses API. It omits output-token limits rejected by the Codex backend
+and does not forward unknown endpoint-specific request fields.
 
 ### `auth` (provider token source)
 
@@ -335,7 +336,7 @@ secret redaction applied. For multi-request session stitching, send an optional
 |-----------------------|------------------------------|
 | `/v1/chat/completions` → `openai_compatible` | Supported for streaming and non-streaming transport, subject to upstream model capabilities. |
 | `/v1/responses` → `openai_compatible` | Stateless function tools with text and `input_image.image_url`, streaming and non-streaming. Uses the upstream **Chat Completions** endpoint; does not require the upstream Responses API. |
-| Chat or Responses → `codex_responses` | Text/image only. Tool and thinking options/history are rejected rather than silently dropped. |
+| Chat or Responses → `codex_responses` | Text/image and stateless function-tool roundtrips in both modes. Upstream Codex Responses always streams. Thinking options and reasoning replay are unsupported. |
 
 The Chat path preserves `tools`, `tool_choice`, `parallel_tool_calls`, message
 `tool_calls`, `tool_call_id`, `name`, function names/argument strings and explicit
@@ -384,7 +385,7 @@ Offline production-path regression tests (no real model or credentials):
 ```bash
 GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
   go test -count=1 -v ./cmd/llm-proxy \
-  -run '^(TestNativeToolCLIRoundtrip|TestResponsesToolCLIRoundtrip|TestLiveModelMatrixOffline)$'
+  -run '^(TestNativeToolCLIRoundtrip|TestResponsesToolCLIRoundtrip|TestLiveModelMatrixOffline|TestCodexToolMatrixOffline)$'
 ```
 
 This builds and starts `cmd/llm-proxy` with an isolated config, real runtime
@@ -405,7 +406,10 @@ Use each upstream's final API base URL (including `/v1` where required) and
 exact model ID. A profile holds only a **variable name** (`token_env`), never
 its secret. Inject bearer tokens from your environment or secret manager, not
 from a repo file or a literal in the test command. Set `"thinking":"high"`
-only for a model known to accept it through Chat Completions.
+only for a model known to accept it through Chat Completions. A Codex
+subscription profile sets `"provider":"codex_responses"`, uses
+`"base_url":"https://chatgpt.com/backend-api/codex"`, and names an environment
+variable holding a Codex access-token JWT. Omit `thinking` for Codex.
 
 ```bash
 # Illustrative profiles; replace the URLs, model IDs and token variable names.
@@ -428,7 +432,7 @@ failure. The test sets `store: false`, disables proxy request logging, and does
 not print provider bodies or tokens. The provider still receives the generated
 fixture and may apply its own data-retention policies. The provider option
 `disable_redirects` is enabled by the live suite; it defaults to false for
-existing Chat configurations.
+existing provider configurations.
 
 ---
 

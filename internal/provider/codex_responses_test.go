@@ -154,7 +154,7 @@ func TestCodexResponsesRejectsUnsupportedToolAndThinkingInputs(t *testing.T) {
 	for _, key := range []string{"tools", "tool_choice", "parallel_tool_calls", "reasoning_effort"} {
 		t.Run(key, func(t *testing.T) {
 			req := textCodexRequest()
-			req.Extra = map[string]json.RawMessage{key: json.RawMessage(`true`)}
+			req.Extra = map[string]json.RawMessage{key: json.RawMessage(`"unsupported"`)}
 			if _, err := p.Complete(context.Background(), req); ErrorCode(err) != ErrorInvalidRequest {
 				t.Fatalf("expected invalid_request, got %v", err)
 			}

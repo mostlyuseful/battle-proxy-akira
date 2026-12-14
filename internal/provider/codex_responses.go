@@ -29,12 +29,13 @@ const (
 // CodexResponsesProvider calls the ChatGPT-backed Codex Responses endpoint.
 // The upstream only supports streaming, so Complete buffers its SSE response.
 type CodexResponsesProvider struct {
-	name        string
-	baseURL     *url.URL
-	tokenSource auth.TokenSource
-	httpClient  *http.Client
-	models      map[string]config.ModelConfig
-	logger      *slog.Logger
+	name             string
+	baseURL          *url.URL
+	tokenSource      auth.TokenSource
+	httpClient       *http.Client
+	models           map[string]config.ModelConfig
+	logger           *slog.Logger
+	disableRedirects bool
 }
 
 // NewCodexResponses constructs a ChatGPT-backed Codex provider adapter.
@@ -62,7 +63,7 @@ func NewCodexResponsesWithLogger(name string, cfg config.ProviderConfig, tokenSo
 	}
 	return &CodexResponsesProvider{
 		name: name, baseURL: parsed, tokenSource: tokenSource,
-		httpClient: httpClient, models: cfg.Models, logger: logger,
+		httpClient: httpClient, models: cfg.Models, logger: logger, disableRedirects: cfg.DisableRedirects,
 	}, nil
 }
 
@@ -89,9 +90,9 @@ func (p *CodexResponsesProvider) Complete(ctx context.Context, req ir.Request) (
 		if err := state.consume([]byte(event.Data)); err != nil {
 			return nil, &Error{Code: ErrorUpstream, Retryable: false, Provider: p.name}
 		}
-	}
-	if state.final != nil {
-		return state.final, nil
+		if state.final != nil {
+			return state.final, nil
+		}
 	}
 	return nil, &Error{Code: ErrorUpstream, Retryable: true, Provider: p.name}
 }
@@ -134,6 +135,11 @@ func (p *CodexResponsesProvider) Stream(ctx context.Context, req ir.Request) (<-
 			if state.text.Len() > before {
 				delta := state.text.String()[before:]
 				if !p.sendEvent(ctx, events, chatDeltaEvent(state.id, req.Model, delta)) {
+					return
+				}
+			}
+			for _, delta := range state.deltas {
+				if !p.sendEvent(ctx, events, chatToolDeltaEvent(state.id, req.Model, delta)) {
 					return
 				}
 			}
@@ -186,7 +192,7 @@ func (p *CodexResponsesProvider) doResponses(ctx context.Context, req ir.Request
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("originator", codexOriginator)
 
-	httpResp, err := p.httpClient.Do(httpReq)
+	httpResp, err := withoutCompletionRedirects(p.httpClient, p.disableRedirects).Do(httpReq)
 	if err != nil {
 		return nil, classifyNetworkError(p.name, err)
 	}
@@ -214,13 +220,16 @@ func (p *CodexResponsesProvider) sendEvent(ctx context.Context, out chan<- ir.Ev
 }
 
 type codexRequest struct {
-	Model        string              `json:"model"`
-	Instructions string              `json:"instructions"`
-	Input        []codexInputMessage `json:"input"`
-	Store        bool                `json:"store"`
-	Stream       bool                `json:"stream"`
-	Temperature  *float64            `json:"temperature,omitempty"`
-	TopP         *float64            `json:"top_p,omitempty"`
+	Model        string          `json:"model"`
+	Instructions string          `json:"instructions"`
+	Input        []any           `json:"input"`
+	Tools        json.RawMessage `json:"tools,omitempty"`
+	ToolChoice   json.RawMessage `json:"tool_choice,omitempty"`
+	Parallel     json.RawMessage `json:"parallel_tool_calls,omitempty"`
+	Store        bool            `json:"store"`
+	Stream       bool            `json:"stream"`
+	Temperature  *float64        `json:"temperature,omitempty"`
+	TopP         *float64        `json:"top_p,omitempty"`
 }
 
 type codexInputMessage struct {
@@ -240,11 +249,12 @@ func codexRequestFromIR(req ir.Request) (codexRequest, error) {
 	if strings.TrimSpace(req.Model) == "" || len(req.Messages) == 0 {
 		return codexRequest{}, errors.New("model and messages are required")
 	}
-	if err := rejectCodexToolOptions(req); err != nil {
+	options, err := codexFunctionOptions(req.Extra)
+	if err != nil {
 		return codexRequest{}, err
 	}
 	var instructions []string
-	input := make([]codexInputMessage, 0, len(req.Messages))
+	input := make([]any, 0, len(req.Messages))
 	for i, message := range req.Messages {
 		if message.Role == ir.RoleSystem || message.Role == openaiapi.ResponseRoleDeveloper {
 			var text strings.Builder
@@ -259,24 +269,10 @@ func codexRequestFromIR(req ir.Request) (codexRequest, error) {
 			}
 			continue
 		}
-		if message.Role != ir.RoleUser && message.Role != ir.RoleAssistant {
-			return codexRequest{}, fmt.Errorf("message %d has unsupported role %q", i, message.Role)
+		input, err = appendCodexInput(input, message)
+		if err != nil {
+			return codexRequest{}, fmt.Errorf("message %d: %w", i, err)
 		}
-		parts := make([]codexContentPart, 0, len(message.Content))
-		for _, part := range message.Content {
-			switch part.Type {
-			case ir.ContentTypeText:
-				parts = append(parts, codexContentPart{Type: openaiapi.ResponseInputContentTypeText, Text: part.Text})
-			case ir.ContentTypeImageURL, ir.ContentTypeInputImage:
-				if part.ImageURL == "" {
-					return codexRequest{}, fmt.Errorf("message %d image URL is required", i)
-				}
-				parts = append(parts, codexContentPart{Type: openaiapi.ResponseInputContentTypeImage, ImageURL: part.ImageURL, Detail: part.Detail})
-			default:
-				return codexRequest{}, fmt.Errorf("message %d contains unsupported content type %q", i, part.Type)
-			}
-		}
-		input = append(input, codexInputMessage{Type: openaiapi.ResponseInputItemTypeMessage, Role: message.Role, Content: parts})
 	}
 	if len(input) == 0 {
 		return codexRequest{}, errors.New("at least one non-instruction message is required")
@@ -285,24 +281,9 @@ func codexRequestFromIR(req ir.Request) (codexRequest, error) {
 	if instructionText == "" {
 		instructionText = codexDefaultInstruction
 	}
-	return codexRequest{
-		Model: req.Model, Instructions: instructionText, Input: input,
-		Store: false, Stream: true, Temperature: req.Params.Temperature, TopP: req.Params.TopP,
-	}, nil
-}
-
-func rejectCodexToolOptions(req ir.Request) error {
-	for _, key := range []string{"tools", "tool_choice", "parallel_tool_calls", "functions", "function_call", "reasoning", "reasoning_effort"} {
-		if _, ok := req.Extra[key]; ok {
-			return fmt.Errorf("codex_responses does not support %s", key)
-		}
-	}
-	for _, message := range req.Messages {
-		if message.Role == ir.RoleTool || len(message.Extra["tool_calls"]) != 0 || len(message.Extra["function_call"]) != 0 {
-			return errors.New("codex_responses does not support tool history")
-		}
-	}
-	return nil
+	options.Model, options.Instructions, options.Input = req.Model, instructionText, input
+	options.Store, options.Stream, options.Temperature, options.TopP = false, true, req.Params.Temperature, req.Params.TopP
+	return options, nil
 }
 
 func codexAccountID(token string) (string, error) {
@@ -330,24 +311,32 @@ func codexAccountID(token string) (string, error) {
 }
 
 type codexStreamState struct {
-	id    string
-	model string
-	text  strings.Builder
-	final *ir.Response
+	id      string
+	model   string
+	text    strings.Builder
+	final   *ir.Response
+	calls   map[string]*codexStreamCall
+	callIDs map[string]bool
+	deltas  []openaiapi.ChatFunctionDelta // emitted while consuming the current event
+}
+
+type codexEvent struct {
+	Type        string                       `json:"type"`
+	Delta       string                       `json:"delta"`
+	Text        string                       `json:"text"`
+	ItemID      string                       `json:"item_id"`
+	Arguments   *string                      `json:"arguments"`
+	OutputIndex *int                         `json:"output_index"`
+	Item        openaiapi.ResponseOutputItem `json:"item"`
+	Response    openaiapi.Response           `json:"response"`
 }
 
 func (s *codexStreamState) consume(data []byte) error {
+	s.deltas = s.deltas[:0]
 	if len(data) == 0 || string(data) == sse.DoneData {
 		return nil
 	}
-	var envelope struct {
-		Type     string             `json:"type"`
-		Delta    string             `json:"delta"`
-		Text     string             `json:"text"`
-		Response openaiapi.Response `json:"response"`
-		Code     string             `json:"code"`
-		Message  string             `json:"message"`
-	}
+	var envelope codexEvent
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return fmt.Errorf("decode codex responses event: %w", err)
 	}
@@ -366,59 +355,24 @@ func (s *codexStreamState) consume(data []byte) error {
 			s.text.WriteString(envelope.Text)
 		}
 	case openaiapi.EventResponseOutputItemAdded, openaiapi.EventResponseOutputItemDone:
-		// These normally describe text or reasoning. Do not silently drop
-		// unexpected function calls from this text-only adapter.
-		return rejectCodexFunctionItem(data)
+		return s.consumeCallItem(envelope)
 	case openaiapi.EventResponseFunctionArgsDelta, openaiapi.EventResponseFunctionArgsDone:
-		return errors.New("codex_responses returned unsupported function arguments")
-	case openaiapi.EventResponseCompleted:
-		for _, item := range envelope.Response.Output {
-			if item.Type == openaiapi.ResponseItemTypeFunctionCall {
-				return errors.New("codex_responses returned an unsupported function call")
-			}
-		}
-		rawResponse, err := json.Marshal(envelope.Response)
-		if err != nil {
-			return err
-		}
-		final := ir.Response{
-			ID:      envelope.Response.ID,
-			Model:   envelope.Response.Model,
-			Message: ir.Message{Role: ir.RoleAssistant, Content: []ir.ContentPart{{Type: ir.ContentTypeText, Text: s.text.String()}}},
-			RawBody: rawResponse,
-		}
-		if envelope.Response.Status == openaiapi.ResponseStatusIncomplete {
-			final.FinishReason = "length"
-		} else {
-			final.FinishReason = "stop"
-		}
-		if envelope.Response.Usage != nil {
-			final.Usage = &ir.Usage{
-				PromptTokens:     envelope.Response.Usage.InputTokens,
-				CompletionTokens: envelope.Response.Usage.OutputTokens,
-				TotalTokens:      envelope.Response.Usage.TotalTokens,
-			}
-		}
-		s.id = final.ID
-		s.model = final.Model
-		s.final = &final
+		return s.consumeCallArguments(envelope)
+	case openaiapi.EventResponseCompleted, openaiapi.EventResponseIncomplete:
+		return s.complete(envelope)
 	case openaiapi.EventResponseFailed, openaiapi.EventResponseError:
 		return errors.New("codex response failed")
 	}
 	return nil
 }
 
-func rejectCodexFunctionItem(data []byte) error {
-	var event struct {
-		Item struct{ Type string } `json:"item"`
+func chatToolDeltaEvent(id, model string, delta openaiapi.ChatFunctionDelta) ir.Event {
+	chunk := openaiapi.ChatCompletionChunk{
+		ID: id, Object: "chat.completion.chunk", Model: model,
+		Choices: []openaiapi.ChatCompletionChunkChoice{{Index: 0, Delta: openaiapi.ChatCompletionChunkDelta{ToolCalls: []openaiapi.ChatFunctionDelta{delta}}}},
 	}
-	if err := json.Unmarshal(data, &event); err != nil {
-		return err
-	}
-	if event.Item.Type == openaiapi.ResponseItemTypeFunctionCall {
-		return errors.New("codex_responses returned an unsupported function call")
-	}
-	return nil
+	encoded, _ := json.Marshal(chunk)
+	return ir.Event{Type: ir.EventTypeMessageDelta, Model: model, Text: string(encoded), Raw: encoded}
 }
 
 func chatDeltaEvent(id, model, delta string) ir.Event {

@@ -249,13 +249,7 @@ func (p *OpenAICompatibleProvider) doChatCompletion(ctx context.Context, req ir.
 
 	// A redirect can replay a model request (307/308) or send it to an
 	// unexpected endpoint. Only issue the completion POST to the configured URL.
-	client := p.httpClient
-	if p.disableRedirects {
-		isolated := *client
-		isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &isolated
-	}
-	httpResp, err := client.Do(httpReq)
+	httpResp, err := withoutCompletionRedirects(p.httpClient, p.disableRedirects).Do(httpReq)
 	if err != nil {
 		if p.logger != nil {
 			p.logger.Warn("upstream chat completion request failed", "provider", p.name, "model", req.Model, "stream", stream, "error", err)
@@ -266,6 +260,15 @@ func (p *OpenAICompatibleProvider) doChatCompletion(ctx context.Context, req ir.
 		p.logger.Info("upstream chat completion response received", "provider", p.name, "model", req.Model, "stream", stream, "status", httpResp.StatusCode)
 	}
 	return httpResp, nil
+}
+
+func withoutCompletionRedirects(client *http.Client, disabled bool) *http.Client {
+	if !disabled {
+		return client
+	}
+	isolated := *client
+	isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &isolated
 }
 
 func (p *OpenAICompatibleProvider) fetchModels(ctx context.Context) ([]ir.Model, error) {

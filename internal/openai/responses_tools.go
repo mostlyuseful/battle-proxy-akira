@@ -11,14 +11,16 @@ import (
 
 const functionToolType = "function"
 
-type chatFunctionCall struct {
-	ID       string           `json:"id"`
-	Type     string           `json:"type"`
-	Function chatFunctionArgs `json:"function"`
+// ChatFunctionCall is the Chat wire shape shared by the Responses translators.
+type ChatFunctionCall struct {
+	ID       string           `json:"id,omitempty"`
+	Type     string           `json:"type,omitempty"`
+	Function ChatFunctionArgs `json:"function"`
 }
 
-type chatFunctionArgs struct {
-	Name      string `json:"name"`
+// ChatFunctionArgs contains the function name and raw JSON argument string.
+type ChatFunctionArgs struct {
+	Name      string `json:"name,omitempty"`
 	Arguments string `json:"arguments"`
 }
 
@@ -26,7 +28,7 @@ func appendResponsesHistory(messages []ir.Message, input []ResponseInputItem) ([
 	if err := validateResponsesCallHistory(input); err != nil {
 		return nil, err
 	}
-	var calls []chatFunctionCall
+	var calls []ChatFunctionCall
 	flush := func() {
 		if len(calls) > 0 {
 			messages[len(messages)-1].Extra = map[string]json.RawMessage{"tool_calls": rawJSON(calls)}
@@ -126,23 +128,23 @@ func appendResponsesMessage(messages []ir.Message, item ResponseInputItem) ([]ir
 	return append(messages, ir.Message{Role: item.Role, Content: content}), nil
 }
 
-func appendResponsesCall(calls []chatFunctionCall, item ResponseInputItem) ([]chatFunctionCall, error) {
+func appendResponsesCall(calls []ChatFunctionCall, item ResponseInputItem) ([]ChatFunctionCall, error) {
 	if strings.TrimSpace(item.CallID) == "" || strings.TrimSpace(item.Name) == "" || item.Arguments == nil {
 		return nil, errors.New("function_call requires call_id, name and a string arguments field")
 	}
-	return append(calls, chatFunctionCall{ID: item.CallID, Type: functionToolType,
-		Function: chatFunctionArgs{Name: item.Name, Arguments: *item.Arguments}}), nil
+	return append(calls, ChatFunctionCall{ID: item.CallID, Type: functionToolType,
+		Function: ChatFunctionArgs{Name: item.Name, Arguments: *item.Arguments}}), nil
 }
 
-func chatCalls(raw json.RawMessage) ([]chatFunctionCall, error) {
-	var calls []chatFunctionCall
+func chatCalls(raw json.RawMessage) ([]ChatFunctionCall, error) {
+	var calls []ChatFunctionCall
 	if len(raw) != 0 && json.Unmarshal(raw, &calls) != nil {
 		return nil, errors.New("invalid upstream tool_calls")
 	}
 	return calls, nil
 }
 
-func functionOutputItem(responseID string, index int, call chatFunctionCall, status string) ResponseOutputItem {
+func functionOutputItem(responseID string, index int, call ChatFunctionCall, status string) ResponseOutputItem {
 	return ResponseOutputItem{
 		ID: fmt.Sprintf("fc_%s_%d", responseID, index), Type: ResponseItemTypeFunctionCall,
 		Status: status, CallID: call.ID, Name: call.Function.Name, Arguments: &call.Function.Arguments,
@@ -197,7 +199,7 @@ func validCallArguments(arguments string) bool {
 	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed))
 }
 
-func completeCallIdentity(call chatFunctionCall) bool {
+func completeCallIdentity(call ChatFunctionCall) bool {
 	return call.Type == functionToolType && strings.TrimSpace(call.ID) != "" && strings.TrimSpace(call.Function.Name) != ""
 }
 
