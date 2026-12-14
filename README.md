@@ -154,6 +154,7 @@ Map of upstream provider name to `ProviderConfig`.
 |----------|-----------------------------------|----------|----------------------------------------------|
 | `type`   | string                            | yes      | `openai_compatible` or `codex_responses`.    |
 | `base_url` | string                          | yes      | Absolute `http(s)://...` URL.                |
+| `reasoning_format` | string | no | For `openai_compatible` only: `openrouter` or `deepseek`. Omit for standard Chat forwarding. |
 | `allow_redirects` | bool                   | no       | Follow redirects for model discovery and completion requests (default `false`). |
 | `auth`   | `AuthConfig`                      | yes      | How to fetch the upstream token.             |
 | `models` | map<string, `ModelConfig`>        | conditional | Required for `codex_responses`; OpenAI-compatible providers may discover models. |
@@ -366,7 +367,7 @@ execute incomplete calls or automatically repeat external tool side effects.
 `providers.<provider>.models.<model>`, not on an alias or in the model ID.
 Override it per request with `"reasoning_effort": "high"` on Chat or
 `"reasoning": {"effort": "high"}` on Responses. For either endpoint, the
-proxy sends `reasoning_effort` to OpenAI-compatible Chat upstreams and
+proxy normally sends `reasoning_effort` to OpenAI-compatible Chat upstreams and
 `reasoning.effort` to Codex.
 
 Accepted levels are `none`, `minimal`, `low`, `medium`, `high`, and `xhigh`.
@@ -376,6 +377,40 @@ proxy omits the option. Invalid levels fail config loading or return HTTP 400.
 Not all models support every level. Upstream HTTP 400 is surfaced as
 `invalid_request` without retrying at a lower level. A successful response
 does not prove the model honored the setting.
+
+**Provider-specific formats.** Set `reasoning_format` next to `type` on
+the provider, not the model. The proxy never guesses from the URL or model ID.
+For example, a provider entry inside `providers`:
+
+```json
+{
+  "type": "openai_compatible",
+  "base_url": "https://api.deepseek.com",
+  "auth": {"type": "bearer_env", "env": "DEEPSEEK_API_KEY"},
+  "reasoning_format": "deepseek",
+  "models": {"deepseek-flash": {"modalities": ["text"], "reasoning_effort": "low"}}
+}
+```
+
+| Format | Accepted proxy levels | Upstream Chat request |
+|---|---|---|
+| Omitted | All six | Standard `reasoning_effort`; existing vendor extensions pass through. |
+| [`openrouter`](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) | All six, subject to model support | `{"reasoning":{"effort":"high"}}` or the selected level, including `none`. Models with mandatory reasoning can reject `none`. |
+| [`deepseek`](https://api-docs.deepseek.com/api/create-chat-completion/) | `none`, `low`, `high` | `none` sends only `{"thinking":{"type":"disabled"}}`; `low` and `high` send only `reasoning_effort`, which enables thinking. |
+
+For direct DeepSeek Chat (`deepseek-flash`, `deepseek-v4-pro`), the proxy
+rejects `minimal`, `medium` and `xhigh` rather than accepting DeepSeek's
+[remapping](https://api-docs.deepseek.com/guides/thinking_mode/) to `low`,
+`high` and `high`. Provider-only `max` is not a proxy level. For models
+accessed **through OpenRouter**, use `openrouter`, not the direct API format.
+Effort translation does not add reasoning history: DeepSeek tool dialogs
+requiring `reasoning_content` replay need a client and path that preserve it.
+
+Both explicit formats reserve the top-level Chat fields `thinking`,
+`reasoning` and `include_reasoning`; use the standard client controls above
+instead. Unsupported defaults fail configuration validation. Conflicts or
+unrepresentable overrides return HTTP 400 before sending to that candidate,
+including during fallback. With no effort set, neither format adds a control.
 
 For Responses tool dialogs, send flat `type: "function"` tool definitions.
 `tool_choice` supports `auto`, `required`, `none`, or a named function;

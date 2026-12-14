@@ -78,13 +78,34 @@ type ClientAuthConfig struct {
 	TokensVal string `json:"tokens_val"`
 }
 
+// ReasoningFormat selects a wire contract, not a model or routing policy.
+type ReasoningFormat string
+
+const (
+	ReasoningOpenRouter ReasoningFormat = "openrouter"
+	ReasoningDeepSeek   ReasoningFormat = "deepseek"
+)
+
+// SupportsEffort excludes DeepSeek's lossy compatibility aliases.
+func (f ReasoningFormat) SupportsEffort(e ir.ReasoningEffort) bool {
+	switch f {
+	case "", ReasoningOpenRouter:
+		return e.Valid()
+	case ReasoningDeepSeek:
+		return e == "none" || e == "low" || e == "high"
+	default:
+		return false
+	}
+}
+
 // ProviderConfig describes one upstream provider.
 type ProviderConfig struct {
-	Type           string                 `json:"type"`
-	BaseURL        string                 `json:"base_url"`
-	AllowRedirects bool                   `json:"allow_redirects,omitempty"`
-	Auth           AuthConfig             `json:"auth"`
-	Models         map[string]ModelConfig `json:"models"`
+	Type            string                 `json:"type"`
+	BaseURL         string                 `json:"base_url"`
+	AllowRedirects  bool                   `json:"allow_redirects,omitempty"`
+	ReasoningFormat ReasoningFormat        `json:"reasoning_format,omitempty"`
+	Auth            AuthConfig             `json:"auth"`
+	Models          map[string]ModelConfig `json:"models"`
 }
 
 // AuthConfig describes how to retrieve an upstream provider token.
@@ -266,7 +287,7 @@ func (c Config) Validate() error {
 		if provider.Type == ProviderTypeCodexResponses && len(provider.Models) == 0 {
 			problems = append(problems, path+".models must contain at least one model for codex_responses")
 		}
-		problems = append(problems, validateModels(path, provider.Models)...)
+		problems = append(problems, validateModels(path, provider)...)
 	}
 
 	for alias, synthetic := range c.SyntheticModels {
@@ -317,15 +338,19 @@ func (c Config) Validate() error {
 	return nil
 }
 
-func validateModels(path string, models map[string]ModelConfig) []string {
+func validateModels(path string, provider ProviderConfig) []string {
 	var problems []string
-	for modelName, model := range models {
+	format := provider.ReasoningFormat
+	if format != "" && (provider.Type != ProviderTypeOpenAICompatible || (format != ReasoningOpenRouter && format != ReasoningDeepSeek)) {
+		problems = append(problems, path+".reasoning_format requires openai_compatible and must be openrouter or deepseek")
+	}
+	for modelName, model := range provider.Models {
 		modelPath := path + ".models." + modelName
 		if strings.TrimSpace(modelName) == "" {
 			problems = append(problems, path+".models contains an empty model name")
 		}
-		if model.ReasoningEffort != "" && !model.ReasoningEffort.Valid() {
-			problems = append(problems, modelPath+".reasoning_effort is invalid")
+		if model.ReasoningEffort != "" && !format.SupportsEffort(model.ReasoningEffort) {
+			problems = append(problems, modelPath+".reasoning_effort is invalid for this reasoning format")
 		}
 		if len(model.Modalities) == 0 {
 			problems = append(problems, modelPath+".modalities must contain at least one modality")

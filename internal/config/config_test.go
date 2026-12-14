@@ -93,6 +93,24 @@ func TestLoadValidConfig(t *testing.T) {
 	}
 }
 
+func TestReasoningFormatValidation(t *testing.T) {
+	for _, tc := range []struct {
+		provider, format, level, wantError string
+	}{
+		{"openai_compatible", "unknown", "low", "reasoning_format"},
+		{"codex_responses", "openrouter", "low", "reasoning_format"},
+		{"openai_compatible", "deepseek", "medium", "reasoning_effort"},
+		{"openai_compatible", "deepseek", "none", ""},
+		{"openai_compatible", "openrouter", "xhigh", ""},
+	} {
+		raw := `{"providers":{"p":{"type":"` + tc.provider + `","base_url":"https://example.invalid","reasoning_format":"` + tc.format + `","auth":{"type":"bearer_env","env":"TOKEN"},"models":{"m":{"modalities":["text"],"reasoning_effort":"` + tc.level + `"}}}}}`
+		_, err := Load(writeTempConfig(t, raw))
+		if (err != nil) != (tc.wantError != "") || err != nil && !strings.Contains(err.Error(), tc.wantError) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
 func TestInvalidReasoningDefault(t *testing.T) {
 	for _, raw := range []string{`null`, `""`, `"HIGH"`, `"unknown"`, `1`} {
 		path := writeTempConfig(t, `{"providers":{"p":{"models":{"m":{"reasoning_effort":`+raw+`}}}}}`)

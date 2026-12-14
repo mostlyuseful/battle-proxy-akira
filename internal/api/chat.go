@@ -258,6 +258,9 @@ func proxyErrorFromProviderError(err error, fallbackMessage string) *ProxyError 
 	if errors.As(err, &providerErr) {
 		switch providerErr.Code {
 		case providerpkg.ErrorInvalidRequest:
+			if providerErr.StatusCode == 0 && providerErr.ReasoningRejected {
+				return NewProxyError(ErrorInvalidRequest, "unsupported reasoning level or conflicting reasoning controls for this provider", "")
+			}
 			return NewProxyError(ErrorInvalidRequest, "upstream provider rejected the request", "")
 		case providerpkg.ErrorUnsupportedModality:
 			return NewProxyError(ErrorUnsupportedModality, "upstream provider does not support the requested modality", "")

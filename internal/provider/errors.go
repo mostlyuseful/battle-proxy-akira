@@ -25,11 +25,12 @@ const (
 
 // Error is a provider-neutral classified failure for router retry/fallback decisions.
 type Error struct {
-	Code       string
-	Retryable  bool
-	StatusCode int
-	Provider   string
-	RetryAfter *time.Time
+	Code              string
+	Retryable         bool
+	StatusCode        int
+	Provider          string
+	RetryAfter        *time.Time
+	ReasoningRejected bool // Local validation only, never populated from an upstream body.
 }
 
 func (e *Error) Error() string {

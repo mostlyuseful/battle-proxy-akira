@@ -27,6 +27,7 @@ type OpenAICompatibleProvider struct {
 	tokenSource      auth.TokenSource
 	httpClient       *http.Client
 	models           map[string]config.ModelConfig
+	reasoningFormat  config.ReasoningFormat
 	logger           *slog.Logger
 	discoveredModels []ir.Model
 	discoveredMu     sync.Mutex
@@ -56,12 +57,13 @@ func NewOpenAICompatibleWithLogger(name string, cfg config.ProviderConfig, token
 		logger.Info("openai-compatible provider initialized", "provider", name, "base_url", parsed.String(), "models", len(cfg.Models))
 	}
 	return &OpenAICompatibleProvider{
-		name:        name,
-		baseURL:     parsed,
-		tokenSource: tokenSource,
-		httpClient:  providerHTTPClient(httpClient, cfg.AllowRedirects),
-		models:      cfg.Models,
-		logger:      logger,
+		name:            name,
+		baseURL:         parsed,
+		tokenSource:     tokenSource,
+		httpClient:      providerHTTPClient(httpClient, cfg.AllowRedirects),
+		models:          cfg.Models,
+		reasoningFormat: cfg.ReasoningFormat,
+		logger:          logger,
 	}, nil
 }
 
@@ -214,28 +216,20 @@ func (p *OpenAICompatibleProvider) doChatCompletion(ctx context.Context, req ir.
 	if p.logger != nil {
 		p.logger.Info("sending upstream chat completion request", "provider", p.name, "model", req.Model, "stream", stream, "endpoint", p.endpoint("chat/completions"))
 	}
+	chatReq, err := openaiapi.ChatCompletionRequestFromIR(req)
+	if err != nil {
+		return nil, &Error{Code: ErrorInvalidRequest, Retryable: false, Provider: p.name}
+	}
+	chatReq.Stream = stream
+	if err := p.applyReasoning(&chatReq); err != nil {
+		return nil, err
+	}
 	token, err := p.tokenSource.Token(ctx)
 	if err != nil {
 		if p.logger != nil {
 			p.logger.Warn("upstream provider auth failed", "provider", p.name, "model", req.Model, "error", err)
 		}
 		return nil, &Error{Code: ErrorProviderAuthFailed, Retryable: false, Provider: p.name}
-	}
-
-	chatReq, err := openaiapi.ChatCompletionRequestFromIR(req)
-	if err != nil {
-		return nil, &Error{Code: ErrorInvalidRequest, Retryable: false, Provider: p.name}
-	}
-	chatReq.Stream = stream
-	effort, err := ir.ResolveReasoningEffort(req.Extra, p.models[req.Model].ReasoningEffort)
-	if err != nil {
-		return nil, &Error{Code: ErrorInvalidRequest, Provider: p.name}
-	}
-	if effort != "" {
-		if chatReq.Extra == nil {
-			chatReq.Extra = make(map[string]json.RawMessage)
-		}
-		chatReq.Extra["reasoning_effort"], _ = json.Marshal(effort)
 	}
 
 	body, err := json.Marshal(chatReq)
