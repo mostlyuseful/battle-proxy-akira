@@ -104,7 +104,10 @@ func ChatCompletionRequestFromIR(req ir.Request) (ChatCompletionRequest, error) 
 				switch part.Type {
 				case ir.ContentTypeText:
 					parts = append(parts, ChatContentPart{Type: ir.ContentTypeText, Text: part.Text})
-				case ir.ContentTypeImageURL:
+				case ir.ContentTypeImageURL, ir.ContentTypeInputImage:
+					if part.ImageURL == "" {
+						return ChatCompletionRequest{}, fmt.Errorf("chat message %d image URL is required", i)
+					}
 					parts = append(parts, ChatContentPart{Type: ir.ContentTypeImageURL, ImageURL: &ChatImageURL{URL: part.ImageURL, Detail: part.Detail}})
 				default:
 					return ChatCompletionRequest{}, fmt.Errorf("chat message %d contains unsupported content part type %q", i, part.Type)
@@ -431,7 +434,7 @@ func (c ChatMessageContent) ToIRContentParts() ([]ir.ContentPart, error) {
 
 func messageHasImages(message ir.Message) bool {
 	for _, part := range message.Content {
-		if part.Type == ir.ContentTypeImageURL || part.ImageURL != "" {
+		if part.Type == ir.ContentTypeImageURL || part.Type == ir.ContentTypeInputImage || part.ImageURL != "" {
 			return true
 		}
 	}

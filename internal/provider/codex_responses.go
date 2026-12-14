@@ -159,6 +159,10 @@ func (p *CodexResponsesProvider) Models(ctx context.Context) ([]ir.Model, error)
 func (p *CodexResponsesProvider) Health(ctx context.Context) error { return ctx.Err() }
 
 func (p *CodexResponsesProvider) doResponses(ctx context.Context, req ir.Request) (*http.Response, error) {
+	payload, err := codexRequestFromIR(req)
+	if err != nil {
+		return nil, &Error{Code: ErrorInvalidRequest, Provider: p.name}
+	}
 	token, err := p.tokenSource.Token(ctx)
 	if err != nil {
 		return nil, &Error{Code: ErrorProviderAuthFailed, Provider: p.name}
@@ -166,10 +170,6 @@ func (p *CodexResponsesProvider) doResponses(ctx context.Context, req ir.Request
 	accountID, err := codexAccountID(token)
 	if err != nil {
 		return nil, &Error{Code: ErrorProviderAuthFailed, Provider: p.name}
-	}
-	payload, err := codexRequestFromIR(req)
-	if err != nil {
-		return nil, &Error{Code: ErrorInvalidRequest, Provider: p.name}
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -240,6 +240,9 @@ func codexRequestFromIR(req ir.Request) (codexRequest, error) {
 	if strings.TrimSpace(req.Model) == "" || len(req.Messages) == 0 {
 		return codexRequest{}, errors.New("model and messages are required")
 	}
+	if err := rejectCodexToolOptions(req); err != nil {
+		return codexRequest{}, err
+	}
 	var instructions []string
 	input := make([]codexInputMessage, 0, len(req.Messages))
 	for i, message := range req.Messages {
@@ -286,6 +289,20 @@ func codexRequestFromIR(req ir.Request) (codexRequest, error) {
 		Model: req.Model, Instructions: instructionText, Input: input,
 		Store: false, Stream: true, Temperature: req.Params.Temperature, TopP: req.Params.TopP,
 	}, nil
+}
+
+func rejectCodexToolOptions(req ir.Request) error {
+	for _, key := range []string{"tools", "tool_choice", "parallel_tool_calls", "functions", "function_call", "reasoning", "reasoning_effort"} {
+		if _, ok := req.Extra[key]; ok {
+			return fmt.Errorf("codex_responses does not support %s", key)
+		}
+	}
+	for _, message := range req.Messages {
+		if message.Role == ir.RoleTool || len(message.Extra["tool_calls"]) != 0 || len(message.Extra["function_call"]) != 0 {
+			return errors.New("codex_responses does not support tool history")
+		}
+	}
+	return nil
 }
 
 func codexAccountID(token string) (string, error) {
@@ -348,7 +365,18 @@ func (s *codexStreamState) consume(data []byte) error {
 		if s.text.Len() == 0 {
 			s.text.WriteString(envelope.Text)
 		}
+	case openaiapi.EventResponseOutputItemAdded, openaiapi.EventResponseOutputItemDone:
+		// These normally describe text or reasoning. Do not silently drop
+		// unexpected function calls from this text-only adapter.
+		return rejectCodexFunctionItem(data)
+	case openaiapi.EventResponseFunctionArgsDelta, openaiapi.EventResponseFunctionArgsDone:
+		return errors.New("codex_responses returned unsupported function arguments")
 	case openaiapi.EventResponseCompleted:
+		for _, item := range envelope.Response.Output {
+			if item.Type == openaiapi.ResponseItemTypeFunctionCall {
+				return errors.New("codex_responses returned an unsupported function call")
+			}
+		}
 		rawResponse, err := json.Marshal(envelope.Response)
 		if err != nil {
 			return err
@@ -376,6 +404,19 @@ func (s *codexStreamState) consume(data []byte) error {
 		s.final = &final
 	case openaiapi.EventResponseFailed, openaiapi.EventResponseError:
 		return errors.New("codex response failed")
+	}
+	return nil
+}
+
+func rejectCodexFunctionItem(data []byte) error {
+	var event struct {
+		Item struct{ Type string } `json:"item"`
+	}
+	if err := json.Unmarshal(data, &event); err != nil {
+		return err
+	}
+	if event.Item.Type == openaiapi.ResponseItemTypeFunctionCall {
+		return errors.New("codex_responses returned an unsupported function call")
 	}
 	return nil
 }

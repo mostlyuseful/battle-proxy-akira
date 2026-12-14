@@ -28,6 +28,7 @@ type OpenAICompatibleProvider struct {
 	httpClient       *http.Client
 	models           map[string]config.ModelConfig
 	logger           *slog.Logger
+	disableRedirects bool
 	discoveredModels []ir.Model
 	discoveredMu     sync.Mutex
 }
@@ -56,12 +57,13 @@ func NewOpenAICompatibleWithLogger(name string, cfg config.ProviderConfig, token
 		logger.Info("openai-compatible provider initialized", "provider", name, "base_url", parsed.String(), "models", len(cfg.Models))
 	}
 	return &OpenAICompatibleProvider{
-		name:        name,
-		baseURL:     parsed,
-		tokenSource: tokenSource,
-		httpClient:  httpClient,
-		models:      cfg.Models,
-		logger:      logger,
+		name:             name,
+		baseURL:          parsed,
+		tokenSource:      tokenSource,
+		httpClient:       httpClient,
+		models:           cfg.Models,
+		logger:           logger,
+		disableRedirects: cfg.DisableRedirects,
 	}, nil
 }
 
@@ -245,7 +247,15 @@ func (p *OpenAICompatibleProvider) doChatCompletion(ctx context.Context, req ir.
 		httpReq.Header.Set("Accept", "application/json")
 	}
 
-	httpResp, err := p.httpClient.Do(httpReq)
+	// A redirect can replay a model request (307/308) or send it to an
+	// unexpected endpoint. Only issue the completion POST to the configured URL.
+	client := p.httpClient
+	if p.disableRedirects {
+		isolated := *client
+		isolated.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &isolated
+	}
+	httpResp, err := client.Do(httpReq)
 	if err != nil {
 		if p.logger != nil {
 			p.logger.Warn("upstream chat completion request failed", "provider", p.name, "model", req.Model, "stream", stream, "error", err)

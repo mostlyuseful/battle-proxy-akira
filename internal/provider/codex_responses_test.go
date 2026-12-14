@@ -141,6 +141,33 @@ func TestCodexResponsesRejectsMalformedOrMissingAccountJWT(t *testing.T) {
 	}
 }
 
+func TestCodexResponsesRejectsUnsupportedToolAndThinkingInputs(t *testing.T) {
+	t.Parallel()
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("unsupported input reached Codex upstream")
+		return nil, fmt.Errorf("unexpected request")
+	})}
+	p, err := NewCodexResponses("codex", codexProviderConfig("https://example.invalid/backend-api/codex"), staticTokenSource("unused"), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"tools", "tool_choice", "parallel_tool_calls", "reasoning_effort"} {
+		t.Run(key, func(t *testing.T) {
+			req := textCodexRequest()
+			req.Extra = map[string]json.RawMessage{key: json.RawMessage(`true`)}
+			if _, err := p.Complete(context.Background(), req); ErrorCode(err) != ErrorInvalidRequest {
+				t.Fatalf("expected invalid_request, got %v", err)
+			}
+		})
+	}
+	req := textCodexRequest()
+	req.Messages = append(req.Messages, ir.Message{Role: ir.RoleAssistant,
+		Extra: map[string]json.RawMessage{"tool_calls": json.RawMessage(`[{"id":"call_a"}]`)}})
+	if _, err := p.Stream(context.Background(), req); ErrorCode(err) != ErrorInvalidRequest {
+		t.Fatalf("expected invalid_request for unsupported tool history, got %v", err)
+	}
+}
+
 func TestCodexResponsesClassifiesUpstreamStatus(t *testing.T) {
 	t.Parallel()
 

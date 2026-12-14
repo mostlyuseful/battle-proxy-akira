@@ -301,7 +301,7 @@ func TestParseResponseRequestRejectsUnsupportedInputItemType(t *testing.T) {
 	body := []byte(`{
 		"model": "m",
 		"input": [
-			{"type": "function_call", "arguments": "{}"}
+			{"type": "reasoning"}
 		]
 	}`)
 	req, err := ParseResponseRequest(body)
@@ -351,7 +351,10 @@ func TestResponseFromIRRoundTripsThroughParse(t *testing.T) {
 		},
 	}
 
-	resp := ResponseFromIR(irResp, parseResponsesTime)
+	resp, err := ResponseFromIR(irResp, parseResponsesTime)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if resp.ID != "resp_123" {
 		t.Fatalf("ID = %q", resp.ID)
 	}
@@ -396,23 +399,22 @@ func TestResponseFromIRRoundTripsThroughParse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToIR: %v", err)
 	}
-	if roundTripped.ID != irResp.ID {
-		t.Fatalf("round-trip ID = %q", roundTripped.ID)
+	assertRoundTrippedTextResponse(t, roundTripped, irResp)
+}
+
+func assertRoundTrippedTextResponse(t *testing.T, got, want ir.Response) {
+	t.Helper()
+	if got.ID != want.ID || got.Model != want.Model {
+		t.Fatalf("round-trip metadata = id %q, model %q", got.ID, got.Model)
 	}
-	if roundTripped.Model != irResp.Model {
-		t.Fatalf("round-trip Model = %q", roundTripped.Model)
+	if got.Message.Role != ir.RoleAssistant || len(got.Message.Content) != 1 || got.Message.Content[0].Text != "here is a test" {
+		t.Fatalf("round-trip message = %+v", got.Message)
 	}
-	if roundTripped.Message.Role != ir.RoleAssistant {
-		t.Fatalf("round-trip role = %q", roundTripped.Message.Role)
+	if got.Usage == nil || got.Usage.TotalTokens != 15 {
+		t.Fatalf("round-trip Usage = %+v", got.Usage)
 	}
-	if roundTripped.Message.Content[0].Text != "here is a test" {
-		t.Fatalf("round-trip text = %q", roundTripped.Message.Content[0].Text)
-	}
-	if roundTripped.Usage == nil || roundTripped.Usage.TotalTokens != 15 {
-		t.Fatalf("round-trip Usage = %+v", roundTripped.Usage)
-	}
-	if roundTripped.FinishReason != "stop" {
-		t.Fatalf("round-trip FinishReason = %q", roundTripped.FinishReason)
+	if got.FinishReason != "stop" {
+		t.Fatalf("round-trip FinishReason = %q", got.FinishReason)
 	}
 }
 
@@ -425,7 +427,10 @@ func TestResponseFromIRLengthFinishReasonIsIncomplete(t *testing.T) {
 		Message:      ir.Message{Role: ir.RoleAssistant, Content: []ir.ContentPart{{Type: ir.ContentTypeText, Text: "partial"}}},
 		FinishReason: "length",
 	}
-	resp := ResponseFromIR(irResp, parseResponsesTime)
+	resp, err := ResponseFromIR(irResp, parseResponsesTime)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if resp.Status != ResponseStatusIncomplete {
 		t.Fatalf("Status = %q, want incomplete", resp.Status)
 	}

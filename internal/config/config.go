@@ -78,10 +78,11 @@ type ClientAuthConfig struct {
 
 // ProviderConfig describes one upstream provider.
 type ProviderConfig struct {
-	Type    string                 `json:"type"`
-	BaseURL string                 `json:"base_url"`
-	Auth    AuthConfig             `json:"auth"`
-	Models  map[string]ModelConfig `json:"models"`
+	Type             string                 `json:"type"`
+	BaseURL          string                 `json:"base_url"`
+	DisableRedirects bool                   `json:"disable_redirects,omitempty"` // Chat completion POSTs only.
+	Auth             AuthConfig             `json:"auth"`
+	Models           map[string]ModelConfig `json:"models"`
 }
 
 // AuthConfig describes how to retrieve an upstream provider token.

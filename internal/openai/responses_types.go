@@ -16,7 +16,9 @@ const (
 	// ResponseItemTypeMessage is the output item type for an assistant message.
 	ResponseItemTypeMessage = "message"
 	// ResponseInputItemTypeMessage is the input item type for an EasyInputMessage.
-	ResponseInputItemTypeMessage = "message"
+	ResponseInputItemTypeMessage       = "message"
+	ResponseItemTypeFunctionCall       = "function_call"
+	ResponseItemTypeFunctionCallOutput = "function_call_output"
 
 	// ResponseContentTypeOutputText is the output content part type for text.
 	ResponseContentTypeOutputText = "output_text"
@@ -46,22 +48,23 @@ type ResponseRequest struct {
 	RawBody         json.RawMessage            `json:"-"`
 }
 
-// ResponseInput accepts either a plain text string (a single user message) or
-// an array of input items (EasyInputMessage items for MVP).
+// ResponseInput accepts a single user text string or an array of history items.
 type ResponseInput struct {
 	Text  string
 	Items []ResponseInputItem
 }
 
-// ResponseInputItem is one Responses API input item. MVP supports EasyInputMessage
-// items (type "message" with a role and string or multimodal content). Unknown
-// item types are preserved verbatim in Raw for forwarding.
+// ResponseInputItem is a message or stateless function-call history item.
 type ResponseInputItem struct {
-	Type    string                     `json:"type,omitempty"`
-	Role    string                     `json:"role,omitempty"`
-	Content ResponseInputContent       `json:"content"`
-	Raw     json.RawMessage            `json:"-"`
-	Extra   map[string]json.RawMessage `json:"-"`
+	Type      string                     `json:"type,omitempty"`
+	Role      string                     `json:"role,omitempty"`
+	Content   ResponseInputContent       `json:"content"`
+	CallID    string                     `json:"call_id,omitempty"`
+	Name      string                     `json:"name,omitempty"`
+	Arguments *string                    `json:"arguments,omitempty"`
+	Output    *string                    `json:"output,omitempty"`
+	Raw       json.RawMessage            `json:"-"`
+	Extra     map[string]json.RawMessage `json:"-"`
 }
 
 // ResponseInputContent accepts either a simple string or an array of input
@@ -95,16 +98,18 @@ type Response struct {
 	RawBody   json.RawMessage            `json:"-"`
 }
 
-// ResponseOutputItem is one item in a Responses output array. MVP models the
-// assistant "message" item; other item types are preserved verbatim in Raw.
+// ResponseOutputItem models assistant messages and function calls.
 type ResponseOutputItem struct {
-	ID      string                     `json:"id,omitempty"`
-	Type    string                     `json:"type"`
-	Role    string                     `json:"role,omitempty"`
-	Status  string                     `json:"status,omitempty"`
-	Content []ResponseOutputContent    `json:"content,omitempty"`
-	Raw     json.RawMessage            `json:"-"`
-	Extra   map[string]json.RawMessage `json:"-"`
+	ID        string                     `json:"id,omitempty"`
+	Type      string                     `json:"type"`
+	Role      string                     `json:"role,omitempty"`
+	Status    string                     `json:"status,omitempty"`
+	Content   []ResponseOutputContent    `json:"content,omitempty"`
+	CallID    string                     `json:"call_id,omitempty"`
+	Name      string                     `json:"name,omitempty"`
+	Arguments *string                    `json:"arguments,omitempty"`
+	Raw       json.RawMessage            `json:"-"`
+	Extra     map[string]json.RawMessage `json:"-"`
 }
 
 // ResponseOutputContent is one content part of a Responses output message.
@@ -230,25 +235,13 @@ func (r ResponseRequest) ToIR() (ir.Request, error) {
 		})
 	}
 
-	for i, item := range r.Input.Items {
-		itemType := item.Type
-		if itemType == "" {
-			itemType = ResponseInputItemTypeMessage
-		}
-		if itemType != ResponseInputItemTypeMessage {
-			return ir.Request{}, fmt.Errorf("responses input item %d has unsupported type %q", i, itemType)
-		}
-		if item.Role == "" {
-			return ir.Request{}, fmt.Errorf("responses input item %d role is required", i)
-		}
-		content, err := item.Content.ToIRContentParts()
-		if err != nil {
-			return ir.Request{}, fmt.Errorf("responses input item %d content: %w", i, err)
-		}
-		messages = append(messages, ir.Message{
-			Role:    item.Role,
-			Content: content,
-		})
+	messages, err := appendResponsesHistory(messages, r.Input.Items)
+	if err != nil {
+		return ir.Request{}, err
+	}
+	extra, err := responsesChatOptions(r.Extra)
+	if err != nil {
+		return ir.Request{}, err
 	}
 
 	return ir.Request{
@@ -261,19 +254,23 @@ func (r ResponseRequest) ToIR() (ir.Request, error) {
 		},
 		Stream:  r.Stream,
 		RawBody: append(json.RawMessage(nil), r.RawBody...),
-		Extra:   cloneRawMap(r.Extra),
+		Extra:   extra,
 	}, nil
 }
 
 // ResponseFromIR converts a normalized response to an OpenAI Responses response object.
-func ResponseFromIR(resp ir.Response, createdAt time.Time) Response {
+func ResponseFromIR(resp ir.Response, createdAt time.Time) (Response, error) {
+	items, err := responseOutputItems(resp)
+	if err != nil {
+		return Response{}, err
+	}
 	out := Response{
 		ID:        resp.ID,
 		Object:    ResponseObject,
 		CreatedAt: createdAt.Unix(),
 		Model:     resp.Model,
 		Status:    responseStatusForFinishReason(resp.FinishReason),
-		Output:    []ResponseOutputItem{responseOutputItemFromIR(resp.Message, resp.FinishReason)},
+		Output:    items,
 	}
 	if resp.Usage != nil {
 		out.Usage = &ResponseUsage{
@@ -282,7 +279,7 @@ func ResponseFromIR(resp ir.Response, createdAt time.Time) Response {
 			TotalTokens:  resp.Usage.TotalTokens,
 		}
 	}
-	return out
+	return out, nil
 }
 
 // ToIR normalizes an OpenAI Responses response object to provider-neutral IR.
@@ -450,11 +447,11 @@ func (c ResponseInputContent) ToIRContentParts() ([]ir.ContentPart, error) {
 	parts := make([]ir.ContentPart, 0, len(c.Parts))
 	for i, part := range c.Parts {
 		switch part.Type {
-		case ResponseInputContentTypeText:
+		case ResponseInputContentTypeText, ResponseContentTypeOutputText:
 			parts = append(parts, ir.ContentPart{Type: ir.ContentTypeText, Text: part.Text})
 		case ResponseInputContentTypeImage:
-			if part.ImageURL == "" && part.FileID == "" {
-				return nil, fmt.Errorf("responses content part %d input_image requires image_url or file_id", i)
+			if part.FileID != "" || part.ImageURL == "" {
+				return nil, fmt.Errorf("responses content part %d requires image_url; file_id is not supported", i)
 			}
 			parts = append(parts, ir.ContentPart{
 				Type:     ir.ContentTypeInputImage,
@@ -482,7 +479,7 @@ func (p *ResponseInputContentPart) UnmarshalJSON(data []byte) error {
 	}
 
 	switch decoded.Type {
-	case ResponseInputContentTypeText:
+	case ResponseInputContentTypeText, ResponseContentTypeOutputText:
 		raw, ok := fields["text"]
 		if !ok {
 			return errors.New("input_text content part requires text")
@@ -494,8 +491,7 @@ func (p *ResponseInputContentPart) UnmarshalJSON(data []byte) error {
 		decoded.FileID = ""
 		decoded.Detail = ""
 	case ResponseInputContentTypeImage:
-		// image_url and file_id are both optional individually; validation of at
-		// least one happens in ToIRContentParts where context is available.
+		// Source validation is deferred until ToIRContentParts.
 		decoded.Text = ""
 	default:
 		return fmt.Errorf("unsupported responses content part type %q", decoded.Type)
@@ -516,18 +512,39 @@ func (i *ResponseInputItem) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	i.Raw = append(json.RawMessage(nil), data...)
+	decoded.Raw = append(json.RawMessage(nil), data...)
 
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	for _, key := range []string{"type", "role", "content"} {
+	for _, key := range []string{"type", "role", "content", "call_id", "name", "arguments", "output"} {
 		delete(fields, key)
 	}
 	decoded.Extra = fields
 	*i = ResponseInputItem(decoded)
 	return nil
+}
+
+// MarshalJSON avoids adding message-only fields to tool history items.
+func (i ResponseInputItem) MarshalJSON() ([]byte, error) {
+	switch i.Type {
+	case ResponseItemTypeFunctionCall, ResponseItemTypeFunctionCallOutput:
+		fields := cloneRawMap(i.Extra)
+		if fields == nil {
+			fields = make(map[string]json.RawMessage)
+		}
+		fields["type"], fields["call_id"] = rawJSON(i.Type), rawJSON(i.CallID)
+		if i.Type == ResponseItemTypeFunctionCall {
+			fields["name"], fields["arguments"] = rawJSON(i.Name), rawJSON(i.Arguments)
+		} else {
+			fields["output"] = rawJSON(i.Output)
+		}
+		return json.Marshal(fields)
+	default:
+		type alias ResponseInputItem
+		return json.Marshal(alias(i))
+	}
 }
 
 // UnmarshalJSON decodes a Responses output item, preserving unknown item types verbatim.
@@ -537,13 +554,11 @@ func (i *ResponseOutputItem) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	i.Raw = append(json.RawMessage(nil), data...)
-
 	itemType := decoded.Type
 	if itemType == "" {
 		itemType = ResponseItemTypeMessage
 	}
-	if itemType != ResponseItemTypeMessage {
+	if itemType != ResponseItemTypeMessage && itemType != ResponseItemTypeFunctionCall {
 		// Unknown output item type: keep raw only, clear modeled fields.
 		decoded = alias{Type: decoded.Type, Raw: nil}
 	}
@@ -552,9 +567,10 @@ func (i *ResponseOutputItem) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
-	for _, key := range []string{"type", "role", "status", "content", "id"} {
+	for _, key := range []string{"type", "role", "status", "content", "id", "call_id", "name", "arguments"} {
 		delete(fields, key)
 	}
+	decoded.Raw = append(json.RawMessage(nil), data...)
 	decoded.Extra = fields
 	*i = ResponseOutputItem(decoded)
 	return nil
@@ -606,7 +622,7 @@ func (c ResponseOutputContent) MarshalJSON() ([]byte, error) {
 	if err := put("type", c.Type); err != nil {
 		return nil, err
 	}
-	if c.Text != "" {
+	if c.Text != "" || c.Type == ResponseContentTypeOutputText {
 		if err := put("text", c.Text); err != nil {
 			return nil, err
 		}

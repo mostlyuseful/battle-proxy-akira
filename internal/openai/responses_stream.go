@@ -10,21 +10,22 @@ import (
 	"battle-proxy-akira/internal/sse"
 )
 
-// Responses streaming event type names. Only the text-output lifecycle is
-// modeled for MVP; tool/refusal/file/reasoning event types are intentionally
-// unsupported and not emitted.
+// Responses streaming event types supported by the text/function translator.
 const (
-	EventResponseCreated          = "response.created"
-	EventResponseInProgress       = "response.in_progress"
-	EventResponseOutputItemAdded  = "response.output_item.added"
-	EventResponseContentPartAdded = "response.content_part.added"
-	EventResponseOutputTextDelta  = "response.output_text.delta"
-	EventResponseOutputTextDone   = "response.output_text.done"
-	EventResponseContentPartDone  = "response.content_part.done"
-	EventResponseOutputItemDone   = "response.output_item.done"
-	EventResponseCompleted        = "response.completed"
-	EventResponseFailed           = "response.failed"
-	EventResponseError            = "error"
+	EventResponseCreated           = "response.created"
+	EventResponseInProgress        = "response.in_progress"
+	EventResponseOutputItemAdded   = "response.output_item.added"
+	EventResponseContentPartAdded  = "response.content_part.added"
+	EventResponseOutputTextDelta   = "response.output_text.delta"
+	EventResponseOutputTextDone    = "response.output_text.done"
+	EventResponseContentPartDone   = "response.content_part.done"
+	EventResponseOutputItemDone    = "response.output_item.done"
+	EventResponseCompleted         = "response.completed"
+	EventResponseIncomplete        = "response.incomplete"
+	EventResponseFunctionArgsDelta = "response.function_call_arguments.delta"
+	EventResponseFunctionArgsDone  = "response.function_call_arguments.done"
+	EventResponseFailed            = "response.failed"
+	EventResponseError             = "error"
 )
 
 // ChatCompletionChunk is the OpenAI-compatible streaming chunk shape emitted by
@@ -37,6 +38,7 @@ type ChatCompletionChunk struct {
 	Model   string                      `json:"model,omitempty"`
 	Choices []ChatCompletionChunkChoice `json:"choices,omitempty"`
 	Usage   *ChatCompletionUsage        `json:"usage,omitempty"`
+	Error   json.RawMessage             `json:"error,omitempty"`
 }
 
 // ChatCompletionChunkChoice is one choice in a streaming chunk.
@@ -48,8 +50,15 @@ type ChatCompletionChunkChoice struct {
 
 // ChatCompletionChunkDelta is the incremental delta within a streaming chunk.
 type ChatCompletionChunkDelta struct {
-	Role    string `json:"role,omitempty"`
-	Content string `json:"content,omitempty"`
+	Role         string              `json:"role,omitempty"`
+	Content      string              `json:"content,omitempty"`
+	ToolCalls    []chatFunctionDelta `json:"tool_calls,omitempty"`
+	FunctionCall json.RawMessage     `json:"function_call,omitempty"`
+}
+
+type chatFunctionDelta struct {
+	Index *int `json:"index"`
+	chatFunctionCall
 }
 
 // ParseChatCompletionChunk decodes an upstream Chat Completions streaming chunk.
@@ -81,10 +90,10 @@ type responseCreatedEvent struct {
 	Response Response `json:"response"`
 }
 
-type responseOutputItemAddedEvent struct {
-	Type        string              `json:"type"`
-	OutputIndex int                 `json:"output_index"`
-	Item        responsesStreamItem `json:"item"`
+type responseOutputItemEvent struct {
+	Type        string `json:"type"`
+	OutputIndex int    `json:"output_index"`
+	Item        any    `json:"item"`
 }
 
 type responseContentPartAddedEvent struct {
@@ -119,18 +128,7 @@ type responseContentPartDoneEvent struct {
 	Part         responsesContentPart `json:"part"`
 }
 
-type responseOutputItemDoneEvent struct {
-	Type        string              `json:"type"`
-	OutputIndex int                 `json:"output_index"`
-	Item        responsesStreamItem `json:"item"`
-}
-
 type responseCompletedEvent struct {
-	Type     string   `json:"type"`
-	Response Response `json:"response"`
-}
-
-type responseFailedEvent struct {
 	Type     string   `json:"type"`
 	Response Response `json:"response"`
 }
@@ -143,7 +141,6 @@ type responseErrorEvent struct {
 
 // ResponsesStreamTranslator translates provider-neutral ir.Events (which carry
 // raw Chat Completions streaming chunks) into OpenAI Responses API SSE events.
-// It models the text-output lifecycle only.
 type ResponsesStreamTranslator struct {
 	responseID    string
 	itemID        string
@@ -153,6 +150,10 @@ type ResponsesStreamTranslator struct {
 	finishReason  string
 	usage         *ResponseUsage
 	opened        bool
+	sequence      int
+	output        []ResponseOutputItem
+	textIndex     *int
+	calls         map[int]*responsesCallStream // indexed by upstream Chat call index
 }
 
 // NewResponsesStreamTranslator creates a translator for one streaming response.
@@ -167,8 +168,7 @@ func NewResponsesStreamTranslator(responseID, itemID, model string, createdAtUni
 	}
 }
 
-// WriteOpening emits the response.created, output_item.added, and
-// content_part.added lifecycle events. It is idempotent.
+// WriteOpening emits response.created once. Items open on their first delta.
 func (t *ResponsesStreamTranslator) WriteOpening(w io.Writer) error {
 	if t.opened {
 		return nil
@@ -183,10 +183,16 @@ func (t *ResponsesStreamTranslator) WriteOpening(w io.Writer) error {
 		Status:    ResponseStatusInProgress,
 		Output:    []ResponseOutputItem{},
 	}
-	if err := writeTypedEvent(w, EventResponseCreated, responseCreatedEvent{Type: EventResponseCreated, Response: created}); err != nil {
-		return err
-	}
+	return t.writeEvent(w, EventResponseCreated, responseCreatedEvent{Type: EventResponseCreated, Response: created})
+}
 
+func (t *ResponsesStreamTranslator) openText(w io.Writer) error {
+	if t.textIndex != nil {
+		return nil
+	}
+	index := len(t.output)
+	t.textIndex = &index
+	t.output = append(t.output, ResponseOutputItem{})
 	item := responsesStreamItem{
 		ID:      t.itemID,
 		Type:    ResponseItemTypeMessage,
@@ -194,22 +200,21 @@ func (t *ResponsesStreamTranslator) WriteOpening(w io.Writer) error {
 		Status:  ResponseStatusInProgress,
 		Content: []responsesContentPart{},
 	}
-	if err := writeTypedEvent(w, EventResponseOutputItemAdded, responseOutputItemAddedEvent{Type: EventResponseOutputItemAdded, OutputIndex: 0, Item: item}); err != nil {
+	if err := t.writeItem(w, EventResponseOutputItemAdded, index, item); err != nil {
 		return err
 	}
 
 	part := responsesContentPart{Type: ResponseContentTypeOutputText, Text: ""}
-	return writeTypedEvent(w, EventResponseContentPartAdded, responseContentPartAddedEvent{
+	return t.writeEvent(w, EventResponseContentPartAdded, responseContentPartAddedEvent{
 		Type:         EventResponseContentPartAdded,
 		ItemID:       t.itemID,
-		OutputIndex:  0,
+		OutputIndex:  index,
 		ContentIndex: 0,
 		Part:         part,
 	})
 }
 
-// Translate consumes one provider event and emits any corresponding
-// output_text.delta event. It returns an error only if writing fails.
+// Translate consumes one provider event and emits text or function-call deltas.
 func (t *ResponsesStreamTranslator) Translate(w io.Writer, event ir.Event) error {
 	if event.Type == ir.EventTypeDone {
 		return nil
@@ -229,8 +234,14 @@ func (t *ResponsesStreamTranslator) Translate(w io.Writer, event ir.Event) error
 
 	chunk, err := ParseChatCompletionChunk(data)
 	if err != nil {
-		// Unparseable chunks are skipped rather than aborting the stream.
+		// Preserve plain-text tolerance, but never silently lose tool bytes.
+		if len(t.calls) > 0 || strings.Contains(string(data), `"tool_calls"`) || strings.Contains(string(data), `"function_call"`) {
+			return fmt.Errorf("invalid tool-bearing upstream stream chunk")
+		}
 		return nil
+	}
+	if nonNullJSON(chunk.Error) {
+		return fmt.Errorf("upstream Chat stream returned an error")
 	}
 	if chunk.Usage != nil {
 		t.usage = &ResponseUsage{
@@ -239,22 +250,35 @@ func (t *ResponsesStreamTranslator) Translate(w io.Writer, event ir.Event) error
 			TotalTokens:  chunk.Usage.TotalTokens,
 		}
 	}
-	if len(chunk.Choices) > 0 {
-		choice := chunk.Choices[0]
-		if choice.FinishReason != nil && *choice.FinishReason != "" {
-			t.finishReason = *choice.FinishReason
+	for _, choice := range chunk.Choices {
+		if choice.Index == 0 {
+			return t.translateChoice(w, choice)
 		}
-		if choice.Delta.Content != "" {
-			t.fullText.WriteString(choice.Delta.Content)
-			if err := writeTypedEvent(w, EventResponseOutputTextDelta, responseOutputTextDeltaEvent{
-				Type:         EventResponseOutputTextDelta,
-				ItemID:       t.itemID,
-				OutputIndex:  0,
-				ContentIndex: 0,
-				Delta:        choice.Delta.Content,
-			}); err != nil {
-				return err
-			}
+	}
+	return nil
+}
+
+func (t *ResponsesStreamTranslator) translateChoice(w io.Writer, choice ChatCompletionChunkChoice) error {
+	if choice.FinishReason != nil && *choice.FinishReason != "" {
+		t.finishReason = *choice.FinishReason
+	}
+	if nonNullJSON(choice.Delta.FunctionCall) || t.finishReason == "function_call" {
+		return fmt.Errorf("legacy Chat function_call is not supported on Responses")
+	}
+	if text := choice.Delta.Content; text != "" {
+		if err := t.openText(w); err != nil {
+			return err
+		}
+		t.fullText.WriteString(text)
+		if err := t.writeEvent(w, EventResponseOutputTextDelta, responseOutputTextDeltaEvent{
+			Type: EventResponseOutputTextDelta, ItemID: t.itemID, OutputIndex: *t.textIndex, Delta: text,
+		}); err != nil {
+			return err
+		}
+	}
+	for _, call := range choice.Delta.ToolCalls {
+		if err := t.translateCall(w, call); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -265,79 +289,73 @@ func (t *ResponsesStreamTranslator) FullText() string {
 	return t.fullText.String()
 }
 
-// WriteClosing emits the output_text.done, content_part.done, output_item.done,
-// and response.completed lifecycle events.
+// WriteClosing finalizes all opened items and emits the terminal response.
 func (t *ResponsesStreamTranslator) WriteClosing(w io.Writer) error {
-	text := t.fullText.String()
+	status := responseStatusForFinishReason(t.finishReason)
+	if err := t.finishCalls(w, status); err != nil {
+		return err
+	}
+	if len(t.output) == 0 {
+		// Preserve the existing empty-text lifecycle for an empty, non-tool stream.
+		if err := t.openText(w); err != nil {
+			return err
+		}
+	}
+	if t.textIndex != nil {
+		if err := t.finishText(w, status); err != nil {
+			return err
+		}
+	}
+	result := Response{
+		ID: t.responseID, Object: ResponseObject, CreatedAt: t.createdAtUnix,
+		Model: t.model, Status: status, Output: t.output, Usage: t.usage,
+	}
+	kind := EventResponseCompleted
+	if status == ResponseStatusIncomplete {
+		kind = EventResponseIncomplete
+	}
+	return t.writeEvent(w, kind, responseCompletedEvent{Type: kind, Response: result})
+}
 
-	if err := writeTypedEvent(w, EventResponseOutputTextDone, responseOutputTextDoneEvent{
-		Type:         EventResponseOutputTextDone,
-		ItemID:       t.itemID,
-		OutputIndex:  0,
-		ContentIndex: 0,
-		Text:         text,
+func (t *ResponsesStreamTranslator) finishText(w io.Writer, status string) error {
+	text, index := t.fullText.String(), *t.textIndex
+	if err := t.writeEvent(w, EventResponseOutputTextDone, responseOutputTextDoneEvent{
+		Type: EventResponseOutputTextDone, ItemID: t.itemID, OutputIndex: index, Text: text,
 	}); err != nil {
 		return err
 	}
-
 	part := responsesContentPart{Type: ResponseContentTypeOutputText, Text: text}
-	if err := writeTypedEvent(w, EventResponseContentPartDone, responseContentPartDoneEvent{
-		Type:         EventResponseContentPartDone,
-		ItemID:       t.itemID,
-		OutputIndex:  0,
-		ContentIndex: 0,
-		Part:         part,
+	if err := t.writeEvent(w, EventResponseContentPartDone, responseContentPartDoneEvent{
+		Type: EventResponseContentPartDone, ItemID: t.itemID, OutputIndex: index, Part: part,
 	}); err != nil {
 		return err
 	}
-
-	item := responsesStreamItem{
-		ID:      t.itemID,
-		Type:    ResponseItemTypeMessage,
-		Role:    ir.RoleAssistant,
-		Status:  responseStatusForFinishReason(t.finishReason),
-		Content: []responsesContentPart{part},
-	}
-	if err := writeTypedEvent(w, EventResponseOutputItemDone, responseOutputItemDoneEvent{
-		Type:        EventResponseOutputItemDone,
-		OutputIndex: 0,
-		Item:        item,
-	}); err != nil {
-		return err
-	}
-
-	completed := Response{
-		ID:        t.responseID,
-		Object:    ResponseObject,
-		CreatedAt: t.createdAtUnix,
-		Model:     t.model,
-		Status:    responseStatusForFinishReason(t.finishReason),
-		Output: []ResponseOutputItem{{
-			ID:      t.itemID,
-			Type:    ResponseItemTypeMessage,
-			Role:    ir.RoleAssistant,
-			Status:  responseStatusForFinishReason(t.finishReason),
-			Content: []ResponseOutputContent{{Type: ResponseContentTypeOutputText, Text: text}},
-		}},
-		Usage: t.usage,
-	}
-	return writeTypedEvent(w, EventResponseCompleted, responseCompletedEvent{Type: EventResponseCompleted, Response: completed})
+	item := ResponseOutputItem{ID: t.itemID, Type: ResponseItemTypeMessage, Role: ir.RoleAssistant,
+		Status: status, Content: []ResponseOutputContent{{Type: ResponseContentTypeOutputText, Text: text}}}
+	t.output[index] = item
+	return t.writeItem(w, EventResponseOutputItemDone, index, item)
 }
 
 // WriteError emits an error SSE event for a mid-stream failure.
 func (t *ResponsesStreamTranslator) WriteError(w io.Writer, code, message string) error {
-	return writeTypedEvent(w, EventResponseError, responseErrorEvent{
+	return t.writeEvent(w, EventResponseError, responseErrorEvent{
 		Type:    EventResponseError,
 		Code:    code,
 		Message: message,
 	})
 }
 
-// writeTypedEvent marshals payload and writes a named SSE event.
-func writeTypedEvent(w io.Writer, eventType string, payload any) error {
+func (t *ResponsesStreamTranslator) writeItem(w io.Writer, kind string, index int, item any) error {
+	return t.writeEvent(w, kind, responseOutputItemEvent{Type: kind, OutputIndex: index, Item: item})
+}
+
+func (t *ResponsesStreamTranslator) writeEvent(w io.Writer, eventType string, payload any) error {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode %s event: %w", eventType, err)
 	}
-	return sse.WriteTypedEvent(w, eventType, string(encoded))
+	// All payloads above are structs, encoded as non-empty JSON objects.
+	wire := fmt.Sprintf(`{"sequence_number":%d,%s`, t.sequence, encoded[1:])
+	t.sequence++
+	return sse.WriteTypedEvent(w, eventType, wire)
 }

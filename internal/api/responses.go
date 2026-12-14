@@ -106,13 +106,20 @@ func completeResponsesRequest(w http.ResponseWriter, r *http.Request, responsesR
 			writeLoggedOpenAIError(w, r, logger, verboseLogger, attemptLog, started, proxyErrorFromProviderError(err, "upstream provider request failed"))
 			return
 		}
-		responsesRouter.MarkSuccess(candidate)
 		if transcriptAttempt != nil {
 			transcriptAttempt.Response = append(json.RawMessage(nil), providerResp.RawBody...)
 		}
-
-		resp := candidate.RewriteResponse(*providerResp)
-		writeJSON(w, http.StatusOK, openaiapi.ResponseFromIR(resp, time.Now()))
+		resp, err := openaiapi.ResponseFromIR(candidate.RewriteResponse(*providerResp), time.Now())
+		if err != nil {
+			responsesRouter.MarkFailure(candidate, err)
+			if transcriptAttempt != nil {
+				transcriptAttempt.Error = err.Error()
+			}
+			writeLoggedOpenAIError(w, r, logger, verboseLogger, attemptLog, started, NewProxyError(ErrorUpstream, "unsupported or malformed upstream response", ""))
+			return
+		}
+		responsesRouter.MarkSuccess(candidate)
+		writeJSON(w, http.StatusOK, resp)
 		attemptLog.Status = http.StatusOK
 		attemptLog.LatencyMS = time.Since(started).Milliseconds()
 		_ = logger.LogRequest(r.Context(), attemptLog)
@@ -199,6 +206,7 @@ candidateLoop:
 				}
 			}
 			if err := translator.Translate(w, event); err != nil {
+				_ = translator.WriteError(w, providerpkg.ErrorUpstream, "could not translate upstream stream")
 				responsesRouter.MarkFailure(candidate, err)
 				attemptLog.Status = http.StatusOK
 				attemptLog.LatencyMS = time.Since(started).Milliseconds()
@@ -221,6 +229,7 @@ candidateLoop:
 			}
 		}
 		if err := translator.WriteClosing(w); err != nil {
+			_ = translator.WriteError(w, providerpkg.ErrorUpstream, "could not complete upstream stream")
 			responsesRouter.MarkFailure(candidate, err)
 			attemptLog.Status = http.StatusOK
 			attemptLog.LatencyMS = time.Since(started).Milliseconds()

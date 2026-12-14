@@ -20,10 +20,8 @@ import (
 	"battle-proxy-akira/internal/sse"
 )
 
-// This test builds and starts the actual CLI, without replacing its router,
-// provider, HTTP transport or auth. Only the model is simulated by a local HTTP
-// upstream. Image bytes are synthetic; this is a transport test, not a VLM test.
-func TestNativeToolCLIRoundtrip(t *testing.T) {
+func buildProxyTestBinary(t *testing.T) string {
+	t.Helper()
 	binary := filepath.Join(t.TempDir(), "llm-proxy")
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -31,6 +29,12 @@ func TestNativeToolCLIRoundtrip(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build production CLI: %v\n%s", err, output)
 	}
+	return binary
+}
+
+// This test uses the real CLI and plugs in a local HTTP upstream in place of a model.
+func TestNativeToolCLIRoundtrip(t *testing.T) {
+	binary := buildProxyTestBinary(t)
 	for _, stream := range []bool{false, true} {
 		for _, text := range []string{"", "Inspecting both regions"} {
 			t.Run(fmt.Sprintf("stream=%t/mixed=%t", stream, text != ""), func(t *testing.T) {
@@ -246,15 +250,8 @@ func runNativeToolDialog(t *testing.T, binary string, stream bool, text string) 
 func startNativeToolCLI(t *testing.T, binary, upstream string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
 	logPath := filepath.Join(dir, "requests.jsonl")
 	cfg := map[string]any{
-		"server":      map[string]any{"addr": addr},
 		"client_auth": map[string]any{"mode": "static_bearer", "tokens_env": "NATIVE_TOOL_CLIENT_TOKEN"},
 		"logging":     map[string]any{"enabled": true, "mode": "metadata_only", "path": logPath},
 		"providers": map[string]any{"local": map[string]any{
@@ -267,19 +264,34 @@ func startNativeToolCLI(t *testing.T, binary, upstream string) (string, string) 
 		}},
 		"synthetic_models": map[string]any{"judge": map[string]any{"strategy": "first_available", "candidates": []string{"local:vision", "local:backup"}, "expose": true}},
 	}
-	configJSON, err := json.Marshal(cfg)
+	env := append(os.Environ(), "NATIVE_TOOL_CLIENT_TOKEN=offline-client-sentinel", "NATIVE_TOOL_UPSTREAM_TOKEN=offline-upstream-sentinel")
+	return startProxyTestCLI(t, binary, cfg, env, 20*time.Second, false), logPath
+}
+
+func startProxyTestCLI(t *testing.T, binary string, cfg map[string]any, env []string, lifetime time.Duration, quiet bool) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	configPath := filepath.Join(dir, "config.json")
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	cfg["server"] = map[string]any{"addr": addr}
+	configJSON, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal("encode temporary proxy config")
+	}
+	configPath := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(configPath, configJSON, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), lifetime)
 	cmd := exec.CommandContext(ctx, binary, "--config", configPath)
-	cmd.Env = append(os.Environ(), "NATIVE_TOOL_CLIENT_TOKEN=offline-client-sentinel", "NATIVE_TOOL_UPSTREAM_TOKEN=offline-upstream-sentinel")
+	cmd.Env = env
 	var output bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &output, &output
+	if !quiet {
+		cmd.Stdout, cmd.Stderr = &output, &output
+	}
 	if err := cmd.Start(); err != nil {
 		cancel()
 		t.Fatal(err)
@@ -299,12 +311,12 @@ func startNativeToolCLI(t *testing.T, binary, upstream string) (string, string) 
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return baseURL, logPath
+				return baseURL
 			}
 		}
 	}
-	t.Fatal("CLI did not become ready within 5s; process output reported on cleanup")
-	return "", ""
+	t.Fatal("CLI did not become ready within 5s")
+	return ""
 }
 
 func postNativeToolRequest(t *testing.T, baseURL string, request map[string]any) []byte {
@@ -318,11 +330,16 @@ func postNativeToolRequest(t *testing.T, baseURL string, request map[string]any)
 
 func doNativeToolRequest(t *testing.T, baseURL string, request map[string]any) (int, []byte) {
 	t.Helper()
+	return doOfflineToolRequest(t, baseURL+"/v1/chat/completions", request)
+}
+
+func doOfflineToolRequest(t *testing.T, endpoint string, request map[string]any) (int, []byte) {
+	t.Helper()
 	body, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodPost, baseURL+"/v1/chat/completions", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

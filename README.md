@@ -154,6 +154,7 @@ Map of upstream provider name to `ProviderConfig`.
 |----------|-----------------------------------|----------|----------------------------------------------|
 | `type`   | string                            | yes      | `openai_compatible` or `codex_responses`.    |
 | `base_url` | string                          | yes      | Absolute `http(s)://...` URL.                |
+| `disable_redirects` | bool                   | no       | Do not follow upstream Chat completion redirects (`openai_compatible`; default `false`). |
 | `auth`   | `AuthConfig`                      | yes      | How to fetch the upstream token.             |
 | `models` | map<string, `ModelConfig`>        | conditional | Required for `codex_responses`; OpenAI-compatible providers may discover models. |
 
@@ -333,8 +334,8 @@ secret redaction applied. For multi-request session stitching, send an optional
 | Public API / provider | Native function-call support |
 |-----------------------|------------------------------|
 | `/v1/chat/completions` → `openai_compatible` | Supported for streaming and non-streaming transport, subject to upstream model capabilities. |
-| `/v1/responses` | Not qualified for native tools; do not use for tool dialogs. Function-call output input is currently rejected and streaming translation is text-only. |
-| `codex_responses` | Tools and reasoning remain unsupported; not part of the Chat transport qualification. |
+| `/v1/responses` → `openai_compatible` | Stateless function tools with text and `input_image.image_url`, streaming and non-streaming. Uses the upstream **Chat Completions** endpoint; does not require the upstream Responses API. |
+| Chat or Responses → `codex_responses` | Text/image only. Tool and thinking options/history are rejected rather than silently dropped. |
 
 The Chat path preserves `tools`, `tool_choice`, `parallel_tool_calls`, message
 `tool_calls`, `tool_call_id`, `name`, function names/argument strings and explicit
@@ -360,13 +361,30 @@ not appended to the model ID. The proxy does not negotiate or validate a model's
 tool/reasoning capabilities: an upstream HTTP 400 is surfaced as an OpenAI-style
 `invalid_request`, not retried with the parameter removed. The proxy cannot tell
 whether a model honors the setting when the upstream returns success. No new
-`:high` alias is introduced.
+`:high` alias is introduced. On Responses, the equivalent is
+`"reasoning": {"effort": "high"}`; the proxy translates it to Chat
+`reasoning_effort`.
 
-Offline production-path regression test (no real model or credentials):
+For Responses tool dialogs, send flat `type: "function"` tool definitions.
+`tool_choice` supports `auto`, `required`, `none`, or a named function;
+`parallel_tool_calls` accepts a boolean. Replay the original input and the
+assistant's `output` items, then append one `function_call_output` with a string
+`output` per returned `call_id` (not the output item's `id`). Results may be in
+any order within a turn. In SSE, each function item has a stable `item_id` and
+`output_index`, argument delta/done events, and a final item in
+`response.completed`. An interrupted or malformed tool stream is not a
+completed turn. Built-in/custom tools, array-valued tool results, `file_id`
+images, server-side history (`previous_response_id` / `conversation`), and
+reasoning items or summaries are not supported. Use an upstream model that
+accepts ordinary stateless Chat tool-history replay without vendor-specific
+continuation state.
+
+Offline production-path regression tests (no real model or credentials):
 
 ```bash
 GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
-  go test -count=1 -v ./cmd/llm-proxy -run '^TestNativeToolCLIRoundtrip$'
+  go test -count=1 -v ./cmd/llm-proxy \
+  -run '^(TestNativeToolCLIRoundtrip|TestResponsesToolCLIRoundtrip|TestLiveModelMatrixOffline)$'
 ```
 
 This builds and starts `cmd/llm-proxy` with an isolated config, real runtime
@@ -378,6 +396,39 @@ EOF fallback, interrupted tool streams and rejection of an unsupported Thinking
 setting. They do not verify live model quality, a deployment or the installed binary.
 Logging modes are unchanged: `metadata_only` does not acquire tool bodies;
 `invasive` still records request/response bodies and therefore tool content.
+
+### Opt-in integration tests with real models
+
+Normal `go test` skips `TestLiveModelToolRoundtrips`. After authorizing a live
+run, export `LLM_PROXY_LIVE_MODELS` as a JSON list of up to two model profiles.
+Use each upstream's final API base URL (including `/v1` where required) and
+exact model ID. A profile holds only a **variable name** (`token_env`), never
+its secret. Inject bearer tokens from your environment or secret manager, not
+from a repo file or a literal in the test command. Set `"thinking":"high"`
+only for a model known to accept it through Chat Completions.
+
+```bash
+# Illustrative profiles; replace the URLs, model IDs and token variable names.
+export LLM_PROXY_LIVE_MODELS='[
+  {"base_url":"https://api.example.invalid/v1","model":"vision-model-a","token_env":"PROVIDER_A_TOKEN","thinking":"high"},
+  {"base_url":"https://api.example.invalid/v1","model":"vision-model-b","token_env":"PROVIDER_B_TOKEN"}
+]'
+LLM_PROXY_LIVE_TEST=1 go test -count=1 -timeout=15m -v ./cmd/llm-proxy \
+  -run '^TestLiveModelToolRoundtrips$'
+```
+
+The matrix runs Chat and Responses, streaming and non-streaming, through the
+real CLI. It requires the model to identify a random color in a generated PNG
+via `record_color`, then echo a fresh receipt supplied as the tool result.
+This is a protocol/capability check, not a model-quality benchmark. A model
+profile needs vision, function tools, and the Chat parameters used in the test.
+Each case uses at most two model requests (16 total), with bounded time/output,
+no retries, fallback, discovery or upstream redirects, and stops on the first
+failure. The test sets `store: false`, disables proxy request logging, and does
+not print provider bodies or tokens. The provider still receives the generated
+fixture and may apply its own data-retention policies. The provider option
+`disable_redirects` is enabled by the live suite; it defaults to false for
+existing Chat configurations.
 
 ---
 
