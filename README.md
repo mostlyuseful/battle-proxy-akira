@@ -328,6 +328,59 @@ secret redaction applied. For multi-request session stitching, send an optional
 
 ---
 
+## Native function-calling transport
+
+| Public API / provider | Native function-call support |
+|-----------------------|------------------------------|
+| `/v1/chat/completions` → `openai_compatible` | Supported for streaming and non-streaming transport, subject to upstream model capabilities. |
+| `/v1/responses` | Not qualified for native tools; do not use for tool dialogs. Function-call output input is currently rejected and streaming translation is text-only. |
+| `codex_responses` | Tools and reasoning remain unsupported; not part of the Chat transport qualification. |
+
+The Chat path preserves `tools`, `tool_choice`, `parallel_tool_calls`, message
+`tool_calls`, `tool_call_id`, `name`, function names/argument strings and explicit
+`content: null`. Multiple calls, mixed text/tool responses, image history and
+out-of-order tool results retain their associations. API-specific message fields
+are copied as opaque JSON through `ir.Message.Extra`; this is a compatible Chat
+transport path, not a claim that other APIs/adapters interpret those fields.
+Non-streaming Chat responses still expose only the first completion choice;
+multiple tool calls within that choice are supported.
+
+Streaming Chat SSE data is passed through unchanged, including interleaved
+argument fragments and call indices. The **client** assembles arguments, executes
+only its permitted tools, and sends results as `role: "tool"` messages with the
+matching `tool_call_id`. The proxy never executes tools. It expects `[DONE]`
+from the Chat upstream: EOF or a read error before `[DONE]` can trigger fallback
+only before the first client-visible event. After a tool delta, the proxy emits
+`stream_interrupted` and closes without switching providers. Clients should not
+execute incomplete calls or automatically repeat external tool side effects.
+
+Keep the model route and thinking setting separate. For an upstream that supports
+it, send the Chat parameter `"reasoning_effort": "high"`; it is forwarded as-is,
+not appended to the model ID. The proxy does not negotiate or validate a model's
+tool/reasoning capabilities: an upstream HTTP 400 is surfaced as an OpenAI-style
+`invalid_request`, not retried with the parameter removed. The proxy cannot tell
+whether a model honors the setting when the upstream returns success. No new
+`:high` alias is introduced.
+
+Offline production-path regression test (no real model or credentials):
+
+```bash
+GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
+  go test -count=1 -v ./cmd/llm-proxy -run '^TestNativeToolCLIRoundtrip$'
+```
+
+This builds and starts `cmd/llm-proxy` with an isolated config, real runtime
+manager/router/provider and real local HTTP on both sides. Only the model is
+simulated by an `httptest` upstream; image bytes are synthetic. Tests cover both
+response modes, parallel fragmented calls, tool-result history, alias resolution,
+authentication, request IDs, usage and metadata-log secrecy. They also cover early
+EOF fallback, interrupted tool streams and rejection of an unsupported Thinking
+setting. They do not verify live model quality, a deployment or the installed binary.
+Logging modes are unchanged: `metadata_only` does not acquire tool bodies;
+`invasive` still records request/response bodies and therefore tool content.
+
+---
+
 ## Full examples
 
 ### Minimal: defaults only

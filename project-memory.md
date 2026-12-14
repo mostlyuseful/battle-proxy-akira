@@ -2,6 +2,14 @@
 
 ## Decisions
 
+### Native Chat tool transport (offline-qualified)
+
+- Scope approved in the Execute-Slice dialogue for `api.native-tool-roundtrip`: only `/v1/chat/completions` → `openai_compatible`, streaming and non-streaming. Responses/Codex tools and any live model/deployment qualification remain outside this packet.
+- Implementation: `ir.Message.Extra` carries copied opaque Chat message fields (`tool_calls`, `tool_call_id`, vendor extensions); `Name` and `ContentNull` preserve message identity and explicit null versus empty text. Both request and response translators plus `ChatMessage.MarshalJSON` retain these fields. This does not make incompatible adapters understand Chat extensions.
+- Streaming remains raw SSE data pass-through, not server-side argument assembly/tool execution. `cmd/llm-proxy/native_tools_test.go:TestNativeToolCLIRoundtrip` builds the actual CLI and verifies its config → runtime manager → router → provider → local HTTP boundary, replaying received parallel calls with out-of-order tool results. Model responses and image bytes are synthetic; no real provider capability is established.
+- The OpenAI-compatible adapter terminates on `[DONE]`. Earlier EOF/read failure becomes a stream error: fallback is allowed only before the first visible SSE event; after a tool delta the client gets `stream_interrupted`, not a successful empty or truncated turn.
+- `reasoning_effort=high` is forwarded separately from the model route. The offline CLI test confirms a simulated upstream HTTP 400 for an unsupported parameter surfaces as `invalid_request`; the proxy cannot verify whether a successful upstream honors the setting. Parent task records remaining criteria and verification commands.
+
 ### Go module path default
 
 - Context: `project.bootstrap` needed to initialize a Go module, but the spec does not define a public repository/import path and the git repo has no remote configured.

@@ -126,15 +126,22 @@ func (p *OpenAICompatibleProvider) Stream(ctx context.Context, req ir.Request) (
 		reader := sse.NewReader(httpResp.Body)
 		for {
 			event, err := reader.Read()
-			if err == io.EOF || ctx.Err() != nil {
-				if p.logger != nil && ctx.Err() != nil {
+			if ctx.Err() != nil {
+				if p.logger != nil {
 					p.logger.Info("upstream chat stream stopped", "provider", p.name, "model", req.Model, "reason", ctx.Err())
 				}
 				return
 			}
 			if err != nil {
+				// Without [DONE], even a clean EOF can leave the client with
+				// only part of a tool call. Use the existing stream-error
+				// path, which only allows fallback before the first event.
 				if p.logger != nil {
-					p.logger.Warn("upstream chat stream read failed", "provider", p.name, "model", req.Model, "error", err)
+					p.logger.Warn("upstream chat stream ended before [DONE]", "provider", p.name, "model", req.Model, "error", err)
+				}
+				select {
+				case events <- ir.Event{Type: ir.EventTypeError, Model: req.Model, Error: &ir.Error{Code: ErrorUpstream}}:
+				case <-ctx.Done():
 				}
 				return
 			}
@@ -156,6 +163,9 @@ func (p *OpenAICompatibleProvider) Stream(ctx context.Context, req ir.Request) (
 				if p.logger != nil {
 					p.logger.Info("upstream chat stream context canceled", "provider", p.name, "model", req.Model, "reason", ctx.Err())
 				}
+				return
+			}
+			if irEvent.Type == ir.EventTypeDone {
 				return
 			}
 		}

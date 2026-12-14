@@ -40,10 +40,11 @@ type ChatMessage struct {
 	Extra   map[string]json.RawMessage `json:"-"`
 }
 
-// ChatMessageContent supports simple string content or multimodal content parts.
+// ChatMessageContent supports null, simple string content or multimodal content parts.
 type ChatMessageContent struct {
 	Text  string
 	Parts []ChatContentPart
+	Null  bool
 }
 
 // ChatContentPart is one OpenAI-compatible chat message content part.
@@ -93,7 +94,10 @@ type ChatCompletionUsage struct {
 func ChatCompletionRequestFromIR(req ir.Request) (ChatCompletionRequest, error) {
 	messages := make([]ChatMessage, 0, len(req.Messages))
 	for i, message := range req.Messages {
-		chatMessage := ChatMessage{Role: message.Role}
+		chatMessage := ChatMessage{
+			Role: message.Role, Name: message.Name, Extra: cloneRawMap(message.Extra),
+			Content: ChatMessageContent{Null: message.ContentNull},
+		}
 		if messageHasImages(message) {
 			parts := make([]ChatContentPart, 0, len(message.Content))
 			for _, part := range message.Content {
@@ -254,8 +258,8 @@ func (r ChatCompletionRequest) ToIR() (ir.Request, error) {
 			return ir.Request{}, fmt.Errorf("chat completion message %d content: %w", i, err)
 		}
 		messages = append(messages, ir.Message{
-			Role:    message.Role,
-			Content: content,
+			Role: message.Role, Name: message.Name, Extra: cloneRawMap(message.Extra),
+			Content: content, ContentNull: message.Content.Null,
 		})
 	}
 
@@ -332,8 +336,8 @@ func chatMessageToIR(message ChatMessage) ir.Message {
 		content = []ir.ContentPart{{Type: ir.ContentTypeText, Text: message.Content.Text}}
 	}
 	return ir.Message{
-		Role:    message.Role,
-		Content: content,
+		Role: message.Role, Name: message.Name, Extra: cloneRawMap(message.Extra),
+		Content: content, ContentNull: message.Content.Null,
 	}
 }
 
@@ -349,7 +353,10 @@ func ChatMessageFromIR(message ir.Message) ChatMessage {
 				parts = append(parts, ChatContentPart{Type: ir.ContentTypeImageURL, ImageURL: &ChatImageURL{URL: part.ImageURL, Detail: part.Detail}})
 			}
 		}
-		return ChatMessage{Role: message.Role, Content: ChatMessageContent{Parts: parts}}
+		return ChatMessage{
+			Role: message.Role, Name: message.Name, Extra: cloneRawMap(message.Extra),
+			Content: ChatMessageContent{Parts: parts},
+		}
 	}
 
 	var text bytes.Buffer
@@ -359,13 +366,18 @@ func ChatMessageFromIR(message ir.Message) ChatMessage {
 		}
 	}
 	return ChatMessage{
-		Role:    message.Role,
-		Content: ChatMessageContent{Text: text.String()},
+		Role: message.Role, Name: message.Name, Extra: cloneRawMap(message.Extra),
+		Content: ChatMessageContent{Text: text.String(), Null: message.ContentNull},
 	}
 }
 
-// UnmarshalJSON decodes simple string or multimodal array message content.
+// UnmarshalJSON decodes null, simple string or multimodal array message content.
 func (c *ChatMessageContent) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		*c = ChatMessageContent{Null: true}
+		return nil
+	}
+	c.Null = false
 	var text string
 	if err := json.Unmarshal(data, &text); err == nil {
 		c.Text = text
@@ -381,8 +393,11 @@ func (c *ChatMessageContent) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// MarshalJSON emits simple string content unless multimodal parts are present.
+// MarshalJSON emits explicit null, multimodal parts, or simple string content.
 func (c ChatMessageContent) MarshalJSON() ([]byte, error) {
+	if c.Null {
+		return []byte("null"), nil
+	}
 	if c.Parts != nil {
 		return json.Marshal(c.Parts)
 	}
@@ -391,6 +406,9 @@ func (c ChatMessageContent) MarshalJSON() ([]byte, error) {
 
 // ToIRContentParts normalizes chat content into provider-neutral IR content parts.
 func (c ChatMessageContent) ToIRContentParts() ([]ir.ContentPart, error) {
+	if c.Null {
+		return nil, nil
+	}
 	if c.Parts == nil {
 		return []ir.ContentPart{{Type: ir.ContentTypeText, Text: c.Text}}, nil
 	}
@@ -507,6 +525,27 @@ func (m *ChatMessage) UnmarshalJSON(data []byte) error {
 	}
 	m.Extra = fields
 	return nil
+}
+
+// MarshalJSON forwards opaque message fields without allowing them to replace
+// known fields. This includes native tool calls/results and vendor extensions.
+func (m ChatMessage) MarshalJSON() ([]byte, error) {
+	type alias ChatMessage
+	encoded, err := json.Marshal(alias(m))
+	if err != nil {
+		return nil, err
+	}
+	fields := cloneRawMap(m.Extra)
+	if fields == nil {
+		fields = make(map[string]json.RawMessage)
+	}
+	for _, key := range []string{"role", "content", "name"} {
+		delete(fields, key)
+	}
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		return nil, err
+	}
+	return json.Marshal(fields)
 }
 
 // UnmarshalJSON decodes stop as either a string, an array of strings, or null.

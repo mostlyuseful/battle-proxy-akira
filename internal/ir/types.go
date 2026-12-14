@@ -41,8 +41,14 @@ type Request struct {
 
 // Message is a normalized conversation message.
 type Message struct {
-	Role    string
-	Content []ContentPart
+	Role        string
+	Content     []ContentPart
+	ContentNull bool // Distinguishes an explicit null from empty text.
+	Name        string
+	// Extra preserves API-specific message fields (e.g. Chat tool_calls and
+	// tool_call_id) as opaque JSON. Only compatible edge/provider translators
+	// may forward them; they are not instructions to execute tools.
+	Extra map[string]json.RawMessage
 }
 
 // ContentPart is one provider-neutral text or image input part.

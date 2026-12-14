@@ -49,7 +49,7 @@ func TestChatCompletionsStreamingRetriesBeforeFirstEvent(t *testing.T) {
 
 func TestChatCompletionsStreamingDoesNotFallbackAfterFirstEvent(t *testing.T) {
 	first := &streamRetryProvider{name: "first", events: []ir.Event{
-		{Type: ir.EventTypeMessageDelta, Text: `{"delta":"first"}`},
+		{Type: ir.EventTypeMessageDelta, Text: `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_first","type":"function","function":{"name":"segment","arguments":"{"}}]}}]}`},
 		{Type: ir.EventTypeError, Error: &ir.Error{Code: providerpkg.ErrorUpstream, Message: "boom"}},
 	}}
 	second := &streamRetryProvider{name: "second", events: []ir.Event{{Type: ir.EventTypeMessageDelta, Text: `{"delta":"second"}`}}}
@@ -74,6 +74,9 @@ func TestChatCompletionsStreamingDoesNotFallbackAfterFirstEvent(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), `"delta":"second"`) {
 		t.Fatalf("stream body contains fallback provider data after first event: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"id":"call_first"`) {
+		t.Fatalf("stream body = %q, want client-visible tool call before interruption", rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), string(ErrorStreamInterrupted)) {
 		t.Fatalf("stream body = %q, want stream_interrupted SSE error", rec.Body.String())
