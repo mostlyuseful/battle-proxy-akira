@@ -132,6 +132,7 @@ func TestManagerBuildSoftFailsOfflineDynamicProviderAndLazyRecovers(t *testing.T
 		t.Fatalf("NewManager: %v", err)
 	}
 
+	defer m.Close()
 	models, err := m.Models(context.Background())
 	if err != nil {
 		t.Fatalf("Models: %v", err)

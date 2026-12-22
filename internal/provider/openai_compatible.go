@@ -12,6 +12,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"time"
 
 	"battle-proxy-akira/internal/auth"
 	"battle-proxy-akira/internal/config"
@@ -31,6 +32,7 @@ type OpenAICompatibleProvider struct {
 	logger           *slog.Logger
 	discoveredModels []ir.Model
 	discoveredMu     sync.Mutex
+	discovering      *discoveryAttempt
 }
 
 // NewOpenAICompatible constructs an OpenAI-compatible provider adapter.
@@ -178,6 +180,12 @@ func (p *OpenAICompatibleProvider) Stream(ctx context.Context, req ir.Request) (
 	return events, nil
 }
 
+type discoveryAttempt struct {
+	done   chan struct{}
+	models []ir.Model
+	err    error
+}
+
 // Models returns configured models, or discovers them from the upstream /models endpoint.
 func (p *OpenAICompatibleProvider) Models(ctx context.Context) ([]ir.Model, error) {
 	if err := ctx.Err(); err != nil {
@@ -187,24 +195,37 @@ func (p *OpenAICompatibleProvider) Models(ctx context.Context) ([]ir.Model, erro
 		return configuredModels(p.name, p.models), nil
 	}
 
+	// Lazy routing and background recovery can race. Share an in-flight
+	// discovery without holding the mutex across network I/O.
 	p.discoveredMu.Lock()
-	cached := cloneModels(p.discoveredModels)
-	p.discoveredMu.Unlock()
-	if len(cached) > 0 {
-		return cached, nil
+	if len(p.discoveredModels) != 0 {
+		defer p.discoveredMu.Unlock()
+		return cloneModels(p.discoveredModels), nil
 	}
+	if pending := p.discovering; pending != nil {
+		p.discoveredMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-pending.done:
+			return cloneModels(pending.models), pending.err
+		}
+	}
+	pending := &discoveryAttempt{done: make(chan struct{})}
+	p.discovering = pending
+	p.discoveredMu.Unlock()
 
-	models, err := p.fetchModels(ctx)
-	if err != nil {
-		return nil, err
-	}
+	attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	pending.models, pending.err = p.fetchModels(attempt)
 	p.discoveredMu.Lock()
-	if len(p.discoveredModels) == 0 {
-		p.discoveredModels = cloneModels(models)
+	if pending.err == nil {
+		p.discoveredModels = pending.models
 	}
-	cached = cloneModels(p.discoveredModels)
+	p.discovering = nil
+	close(pending.done)
 	p.discoveredMu.Unlock()
-	return cached, nil
+	return cloneModels(pending.models), pending.err
 }
 
 // Health returns nil for now if the provider is configured and the context is active.

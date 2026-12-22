@@ -66,6 +66,7 @@ func main() {
 		slog.Error("build runtime", "error", err)
 		os.Exit(1)
 	}
+	defer manager.Close()
 	if *verbose {
 		slog.Default().Info("runtime manager built", "providers", len(manager.Current().Providers))
 	}

@@ -2,6 +2,11 @@
 
 ## Decisions
 
+### Recovery after an offline boot
+
+- A service can start before usable connectivity despite `network-online.target`. A reload restored the missing dynamic models; the original upstream error was not logged. The offline CLI regression in `cmd/llm-proxy/discovery_test.go` reproduced the missing automatic retry with a local 503, not a live provider.
+- The manager owns retry workers per snapshot. Keep the validated config separate from the router's copy-on-write catalog: on failed discovery at reload, reuse the previous catalog only for identical provider configuration, never for a changed endpoint or static-to-dynamic switch. Listing stays local; explicit model resolution can still discover lazily. See `internal/runtime/discovery.go` and `internal/runtime/discovery_test.go`.
+
 ### Native Chat tool transport (offline-qualified)
 
 - Scope approved in the Execute-Slice dialogue for `api.native-tool-roundtrip`: only `/v1/chat/completions` → `openai_compatible`, streaming and non-streaming. Responses/Codex tools and any live model/deployment qualification remain outside this packet.

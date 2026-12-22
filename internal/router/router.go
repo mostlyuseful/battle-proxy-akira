@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -465,25 +466,38 @@ func (r *StaticRouter) refreshProviderModels(ctx context.Context, providerName s
 		}
 		return providerCfg, err
 	}
-	providerCfg.Models = make(map[string]config.ModelConfig, len(models))
-	for _, model := range models {
-		providerCfg.Models[model.ID] = config.ModelConfig{Modalities: append([]string(nil), model.Modalities...)}
+	if len(models) != 0 {
+		r.SetProviderModels(providerName, Catalog(models))
 	}
-
-	r.mu.Lock()
-	current := r.cfg.Providers[providerName]
-	if len(current.Models) == 0 {
-		current.Models = providerCfg.Models
-		r.cfg.Providers[providerName] = current
-		providerCfg = current
-	} else {
-		providerCfg = current
-	}
-	r.mu.Unlock()
-	if r.logger != nil {
-		r.logger.Info("lazy provider model discovery succeeded", "provider", providerName, "models", len(providerCfg.Models))
-	}
+	providerCfg.Models = r.ProviderModels(providerName)
 	return providerCfg, nil
+}
+
+// Catalog converts a discovery response to a read-only routing table.
+func Catalog(models []ir.Model) map[string]config.ModelConfig {
+	table := make(map[string]config.ModelConfig, len(models))
+	for _, model := range models {
+		table[model.ID] = config.ModelConfig{Modalities: append([]string(nil), model.Modalities...)}
+	}
+	return table
+}
+
+// ProviderModels returns the immutable table currently visible to requests.
+func (r *StaticRouter) ProviderModels(name string) map[string]config.ModelConfig {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.cfg.Providers[name].Models
+}
+
+// SetProviderModels publishes a new immutable table. Copy the outer map too:
+// concurrent list readers and the original validated config retain their view.
+func (r *StaticRouter) SetProviderModels(name string, table map[string]config.ModelConfig) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cfg := r.cfg.Providers[name]
+	cfg.Models = table
+	r.cfg.Providers = maps.Clone(r.cfg.Providers)
+	r.cfg.Providers[name] = cfg
 }
 
 func supportsModalities(configured []string, required []string) bool {

@@ -33,11 +33,15 @@ type Manager struct {
 	httpClient *http.Client
 	logger     *slog.Logger
 
-	mu      sync.Mutex // serializes Reload
+	mu      sync.Mutex // serializes Reload and Close
+	cancel  context.CancelFunc
+	workers sync.WaitGroup
+	closed  bool
 	current atomic.Pointer[Snapshot]
 }
 
 // NewManager loads the initial config and builds the first snapshot.
+// Call Close when done to cancel any background recovery attempts.
 // load must return a freshly validated *config.Config on each call.
 // httpClient is used for all upstream provider requests; nil defaults to http.DefaultClient.
 func NewManager(load func() (*config.Config, error), httpClient *http.Client) (*Manager, error) {
@@ -50,11 +54,11 @@ func NewManagerWithLogger(load func() (*config.Config, error), httpClient *http.
 		return nil, fmt.Errorf("runtime: load function is required")
 	}
 	m := &Manager{load: load, httpClient: httpClient, logger: logger}
-	snap, err := m.build()
+	snap, pending, err := m.build()
 	if err != nil {
 		return nil, err
 	}
-	m.current.Store(snap)
+	m.activate(snap, pending)
 	if logger != nil {
 		models, _ := snap.Router.Models(context.Background())
 		logger.Info("runtime manager built", "providers", len(snap.Providers), "models", len(models))
@@ -74,7 +78,10 @@ func (m *Manager) Reload() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	snap, err := m.build()
+	if m.closed {
+		return fmt.Errorf("runtime manager closed")
+	}
+	snap, pending, err := m.build()
 	if err != nil {
 		if m.logger != nil {
 			m.logger.Warn("config reload failed", "error", err)
@@ -83,14 +90,14 @@ func (m *Manager) Reload() error {
 	}
 
 	if old := m.current.Load(); old != nil && old.Router != nil && snap.Router != nil {
-		kept := reconcileAvailability(old.Router.AvailabilityStates(), snap.Config)
+		kept := reconcileAvailability(old.Router.AvailabilityStates(), snap.Router)
 		snap.Router.RestoreAvailability(kept)
 		if m.logger != nil {
 			m.logger.Info("availability state reconciled", "kept", len(kept))
 		}
 	}
 
-	m.current.Store(snap)
+	m.activate(snap, pending)
 	if m.logger != nil {
 		models, _ := snap.Router.Models(context.Background())
 		m.logger.Info("runtime config reloaded", "providers", len(snap.Providers), "models", len(models))
@@ -98,24 +105,20 @@ func (m *Manager) Reload() error {
 	return nil
 }
 
-func (m *Manager) build() (*Snapshot, error) {
+func (m *Manager) build() (*Snapshot, []discoveryRetry, error) {
 	cfg, err := m.load()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if cfg == nil {
-		return nil, fmt.Errorf("runtime: loaded config is nil")
+		return nil, nil, fmt.Errorf("runtime: loaded config is nil")
 	}
 	providers, err := buildProviders(*cfg, m.httpClient, m.logger)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	r := router.NewStatic(*cfg, providers)
-	if m.logger != nil {
-		models, _ := r.Models(context.Background())
-		m.logger.Info("runtime snapshot built", "providers", len(providers), "models", len(models))
-	}
-	return &Snapshot{Config: cfg, Router: r, Providers: providers}, nil
+	snap := &Snapshot{Config: cfg, Router: router.NewStatic(*cfg, providers), Providers: providers}
+	return snap, m.discover(snap), nil
 }
 
 // Resolve delegates to the current snapshot's router.
@@ -176,20 +179,6 @@ func buildProviders(cfg config.Config, httpClient *http.Client, logger *slog.Log
 		if err != nil {
 			return nil, fmt.Errorf("provider %q: %w", name, err)
 		}
-		if len(providerCfg.Models) == 0 {
-			models, err := p.Models(context.Background())
-			if err != nil {
-				if logger != nil {
-					logger.Warn("provider model discovery failed during startup; keeping provider offline until lazy recovery succeeds", "provider", name, "error", err)
-				}
-			} else {
-				providerCfg.Models = make(map[string]config.ModelConfig, len(models))
-				for _, model := range models {
-					providerCfg.Models[model.ID] = config.ModelConfig{Modalities: append([]string(nil), model.Modalities...)}
-				}
-				cfg.Providers[name] = providerCfg
-			}
-		}
 		providers[name] = p
 		if logger != nil {
 			logger.Info("provider configured", "provider", name, "base_url", providerCfg.BaseURL, "models", len(providerCfg.Models))
@@ -201,17 +190,13 @@ func buildProviders(cfg config.Config, httpClient *http.Client, logger *slog.Log
 // reconcileAvailability keeps state only for provider/model pairs that still
 // exist in the new config, so removed pairs are dropped and unchanged pairs
 // preserve their exhaustion windows and failure counts.
-func reconcileAvailability(states []router.AvailabilityState, cfg *config.Config) []router.AvailabilityState {
-	if cfg == nil || len(states) == 0 {
+func reconcileAvailability(states []router.AvailabilityState, r *router.StaticRouter) []router.AvailabilityState {
+	if r == nil || len(states) == 0 {
 		return nil
 	}
 	kept := make([]router.AvailabilityState, 0, len(states))
 	for _, state := range states {
-		providerCfg, ok := cfg.Providers[state.Provider]
-		if !ok {
-			continue
-		}
-		if _, ok := providerCfg.Models[state.Model]; !ok {
+		if _, ok := r.ProviderModels(state.Provider)[state.Model]; !ok {
 			continue
 		}
 		kept = append(kept, state)

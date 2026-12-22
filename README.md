@@ -159,6 +159,22 @@ Map of upstream provider name to `ProviderConfig`.
 | `auth`   | `AuthConfig`                      | yes      | How to fetch the upstream token.             |
 | `models` | map<string, `ModelConfig`>        | conditional | Required for `codex_responses`; OpenAI-compatible providers may discover models. |
 
+#### Automatic model discovery
+
+For an OpenAI-compatible provider with no configured models, the proxy
+queries the upstream `GET /models` at startup and on config reload. Failed
+or empty discovery results trigger per-provider background retries after
+1, 2, 4, 8, … seconds, capped at five minutes (longer `Retry-After` hints
+are honored). Discovery requests have a ten-second timeout. Retries stop
+on a non-empty result. No completion or manual reload is needed.
+
+`GET /v1/models` reads the local catalog without waiting on the network.
+If discovery fails during a reload, an unchanged provider keeps its last
+known catalog until recovery. The cache is in memory only, not shared with
+changed providers or retained across restarts. Configured model lists are
+never replaced by discovery. Failures and recovery are logged even without
+`--verbose`.
+
 #### `ModelConfig`
 
 | Field       | Type     | Required | Notes                                   |
