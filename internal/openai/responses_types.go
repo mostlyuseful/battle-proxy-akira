@@ -29,13 +29,14 @@ const (
 	ResponseInputContentTypeText = "input_text"
 	// ResponseInputContentTypeImage is the input content part type for an image.
 	ResponseInputContentTypeImage = "input_image"
+	ResponseInputContentTypeAudio = "input_audio"
 
 	// ResponseRoleDeveloper is the role used for instructions injected into a Responses request.
 	ResponseRoleDeveloper = "developer"
 )
 
 // ResponseRequest is the supported OpenAI Responses API request shape for MVP
-// text and image inputs plus common sampling parameters.
+// text and image inputs, bounded inline audio and common sampling parameters.
 type ResponseRequest struct {
 	Model           string                     `json:"model"`
 	Input           ResponseInput              `json:"input"`
@@ -68,7 +69,7 @@ type ResponseInputItem struct {
 }
 
 // ResponseInputContent accepts either a simple string or an array of input
-// content parts (input_text / input_image).
+// content parts (input_text / input_image / input_audio).
 type ResponseInputContent struct {
 	Text  string
 	Parts []ResponseInputContentPart
@@ -79,6 +80,7 @@ type ResponseInputContentPart struct {
 	Type     string                     `json:"type"`
 	Text     string                     `json:"text,omitempty"`
 	ImageURL string                     `json:"image_url,omitempty"`
+	AudioURL string                     `json:"audio_url,omitempty"`
 	FileID   string                     `json:"file_id,omitempty"`
 	Detail   string                     `json:"detail,omitempty"`
 	Extra    map[string]json.RawMessage `json:"-"`
@@ -220,6 +222,9 @@ func (r ResponseRequest) ToIR() (ir.Request, error) {
 		return ir.Request{}, errors.New("responses request input must not be empty")
 	}
 
+	if err := r.validateAudio(); err != nil {
+		return ir.Request{}, err
+	}
 	var messages []ir.Message
 	if r.Instructions != "" {
 		messages = append(messages, ir.Message{
@@ -449,6 +454,8 @@ func (c ResponseInputContent) ToIRContentParts() ([]ir.ContentPart, error) {
 		switch part.Type {
 		case ResponseInputContentTypeText, ResponseContentTypeOutputText:
 			parts = append(parts, ir.ContentPart{Type: ir.ContentTypeText, Text: part.Text})
+		case ResponseInputContentTypeAudio:
+			parts = append(parts, ir.ContentPart{Type: ir.ContentTypeInputAudio, AudioURL: part.AudioURL})
 		case ResponseInputContentTypeImage:
 			if part.FileID != "" || part.ImageURL == "" {
 				return nil, fmt.Errorf("responses content part %d requires image_url; file_id is not supported", i)
@@ -478,7 +485,14 @@ func (p *ResponseInputContentPart) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
+	if decoded.Type != ResponseInputContentTypeAudio && decoded.AudioURL != "" {
+		return errors.New("audio_url requires input_audio")
+	}
 	switch decoded.Type {
+	case ResponseInputContentTypeAudio:
+		if len(fields) != 2 || fields["audio_url"] == nil || fields["type"] == nil {
+			return errors.New("input_audio requires only an inline audio_url")
+		}
 	case ResponseInputContentTypeText, ResponseContentTypeOutputText:
 		raw, ok := fields["text"]
 		if !ok {
@@ -497,7 +511,7 @@ func (p *ResponseInputContentPart) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("unsupported responses content part type %q", decoded.Type)
 	}
 
-	for _, key := range []string{"type", "text", "image_url", "file_id", "detail"} {
+	for _, key := range []string{"type", "text", "image_url", "audio_url", "file_id", "detail"} {
 		delete(fields, key)
 	}
 	decoded.Extra = fields

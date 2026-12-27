@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 
@@ -30,6 +31,10 @@ func newRequestLogRecord(r *http.Request, endpoint string, requestID string) req
 
 func attachRequestTranscript(logger requestlog.Logger, rec *requestlog.RequestLogRecord, body []byte) {
 	if rec == nil || !requestlog.CapturesTranscript(logger) {
+		return
+	}
+	// Also guard against shadowed keys and audio sent to Chat by mistake.
+	if bytes.Contains(body, []byte("data:audio/")) || bytes.Contains(body, []byte(`"input_audio"`)) {
 		return
 	}
 	rec.Transcript = &requestlog.Transcript{Request: append(json.RawMessage(nil), body...)}

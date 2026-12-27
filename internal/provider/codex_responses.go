@@ -77,7 +77,11 @@ func (p *CodexResponsesProvider) Complete(ctx context.Context, req ir.Request) (
 	defer httpResp.Body.Close()
 
 	state := codexStreamState{model: req.Model}
-	reader := sse.NewReader(httpResp.Body)
+	var body io.Reader = httpResp.Body
+	if req.HasAudio() {
+		body = io.LimitReader(body, 2<<20)
+	}
+	reader := sse.NewReader(body)
 	for {
 		event, readErr := reader.Read()
 		if readErr == io.EOF {
@@ -90,6 +94,9 @@ func (p *CodexResponsesProvider) Complete(ctx context.Context, req ir.Request) (
 			return nil, &Error{Code: ErrorUpstream, Retryable: false, Provider: p.name}
 		}
 		if state.final != nil {
+			if req.HasAudio() && !validAudioResult(state.final, *req.Params.MaxCompletionTokens) {
+				return nil, &Error{Code: ErrorUpstream, Provider: p.name}
+			}
 			return state.final, nil
 		}
 	}
@@ -99,6 +106,9 @@ func (p *CodexResponsesProvider) Complete(ctx context.Context, req ir.Request) (
 // Stream translates Responses events into Chat Completion chunks, which is the
 // streaming contract currently consumed by both public API handlers.
 func (p *CodexResponsesProvider) Stream(ctx context.Context, req ir.Request) (<-chan ir.Event, error) {
+	if req.HasAudio() {
+		return p.audioStream(ctx, req)
+	}
 	httpResp, err := p.doResponses(ctx, req)
 	if err != nil {
 		return nil, err
@@ -191,13 +201,18 @@ func (p *CodexResponsesProvider) doResponses(ctx context.Context, req ir.Request
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("originator", codexOriginator)
 
-	httpResp, err := p.httpClient.Do(httpReq)
+	client := p.httpClient
+	if req.HasAudio() {
+		client = providerHTTPClient(client, false)
+		httpReq.GetBody = nil
+	}
+	httpResp, err := client.Do(httpReq)
 	if err != nil {
 		return nil, classifyNetworkError(p.name, err)
 	}
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		defer httpResp.Body.Close()
-		responseBody, _ := io.ReadAll(httpResp.Body)
+		responseBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, 1<<20))
 		return nil, classifyHTTPStatus(p.name, httpResp.StatusCode, httpResp.Header, responseBody)
 	}
 	return httpResp, nil
@@ -223,17 +238,18 @@ type codexReasoning struct {
 }
 
 type codexRequest struct {
-	Reasoning    *codexReasoning `json:"reasoning,omitempty"`
-	Model        string          `json:"model"`
-	Instructions string          `json:"instructions"`
-	Input        []any           `json:"input"`
-	Tools        json.RawMessage `json:"tools,omitempty"`
-	ToolChoice   json.RawMessage `json:"tool_choice,omitempty"`
-	Parallel     json.RawMessage `json:"parallel_tool_calls,omitempty"`
-	Store        bool            `json:"store"`
-	Stream       bool            `json:"stream"`
-	Temperature  *float64        `json:"temperature,omitempty"`
-	TopP         *float64        `json:"top_p,omitempty"`
+	MaxOutputTokens *int            `json:"max_output_tokens,omitempty"`
+	Reasoning       *codexReasoning `json:"reasoning,omitempty"`
+	Model           string          `json:"model"`
+	Instructions    string          `json:"instructions"`
+	Input           []any           `json:"input"`
+	Tools           json.RawMessage `json:"tools,omitempty"`
+	ToolChoice      json.RawMessage `json:"tool_choice,omitempty"`
+	Parallel        json.RawMessage `json:"parallel_tool_calls,omitempty"`
+	Store           bool            `json:"store"`
+	Stream          bool            `json:"stream"`
+	Temperature     *float64        `json:"temperature,omitempty"`
+	TopP            *float64        `json:"top_p,omitempty"`
 }
 
 type codexInputMessage struct {
@@ -246,6 +262,7 @@ type codexContentPart struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
 	ImageURL string `json:"image_url,omitempty"`
+	AudioURL string `json:"audio_url,omitempty"`
 	Detail   string `json:"detail,omitempty"`
 }
 
@@ -291,6 +308,12 @@ func codexRequestFromIR(req ir.Request, defaultEffort ir.ReasoningEffort) (codex
 	instructionText := strings.Join(instructions, "\n\n")
 	if instructionText == "" {
 		instructionText = codexDefaultInstruction
+	}
+	if req.HasAudio() {
+		if req.Model != "gpt-6.3-astra" || req.Metadata["api"] != "responses" || req.Params.MaxCompletionTokens == nil {
+			return codexRequest{}, errors.New("audio requires a bounded Astra Responses request")
+		}
+		options.MaxOutputTokens = req.Params.MaxCompletionTokens
 	}
 	options.Model, options.Instructions, options.Input = req.Model, instructionText, input
 	options.Store, options.Stream, options.Temperature, options.TopP = false, true, req.Params.Temperature, req.Params.TopP

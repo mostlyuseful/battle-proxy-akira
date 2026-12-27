@@ -348,6 +348,29 @@ secret redaction applied. For multi-request session stitching, send an optional
 
 ---
 
+## One-shot WAV input (post-MVP)
+
+Only `POST /v1/responses` with the exact direct model `codex:gpt-6.3-astra`
+(configured on the `codex_responses` provider named `codex`) accepts audio.
+No alias, discovery, other provider, Chat translation or text fallback. The
+existing direct route needs no change to the text/image pool metadata.
+Send one user message with one nonempty `input_text` and one
+`{"type":"input_audio","audio_url":"data:audio/wav;base64,…"}`. Use a
+canonical 44-byte WAV header, PCM16 mono or stereo, 8–48 kHz, at most
+60 seconds, and stay within the server's JSON body limit. No file references,
+external URLs, history, tools or storage. Even invasive logs omit the
+transcript for audio, and malformed Responses requests are metadata-only.
+
+Set `store:false` and an integer `max_output_tokens` (1–1024, e.g. 512).
+The proxy forwards this ceiling unchanged **for audio**, never retries
+without it, blocks redirects even with provider redirects enabled, and
+buffers up to 2 MiB of upstream SSE before returning JSON or streaming
+the validated text. Missing/invalid output usage or an overrun fails
+closed. Incomplete results remain incomplete. This is not a local billing
+cap: only the upstream can constrain generation. Some Codex routes reject
+this parameter or audio; a catalog entry is not evidence of support.
+Existing text/image Codex requests retain their prior parameter behavior.
+
 ## Native function-calling transport
 
 | Public API / provider | Native function-call support |

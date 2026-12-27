@@ -102,6 +102,18 @@ func (r *StaticRouter) Resolve(ctx context.Context, req ir.Request) ([]RouteCand
 		return nil, &Error{Code: ErrorUnknownModel, Message: "model is required", Param: "model"}
 	}
 
+	// Audio is opt-in via the exact provider-qualified Astra route only.
+	// As for other qualified direct routes, the synthetic-pool modality
+	// filters do not apply. Require this model in the static configuration.
+	if req.HasAudio() {
+		r.mu.RLock()
+		cfg := r.cfg.Providers["codex"]
+		r.mu.RUnlock()
+		_, configured := cfg.Models["gpt-6.3-astra"]
+		if req.Model != "codex:gpt-6.3-astra" || cfg.Type != config.ProviderTypeCodexResponses || !configured {
+			return nil, &Error{Code: ErrorUnsupportedModality, Message: "audio requires the direct Codex Astra route", Param: "model"}
+		}
+	}
 	requiredModalities := req.InputModalities()
 	if r.logger != nil {
 		r.logger.Info("resolving model", "requested_model", model, "modalities", requiredModalities)

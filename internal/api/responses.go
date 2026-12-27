@@ -42,7 +42,6 @@ func RegisterResponsesRoutes(mux *http.ServeMux, responsesRouter router.Router, 
 			writeLoggedOpenAIError(w, r, logger, verboseLogger, logRec, started, proxyErrorFromReadBodyError(err))
 			return
 		}
-		attachRequestTranscript(logger, &logRec, body)
 		respReq, err := openaiapi.ParseResponseRequest(body)
 		if err != nil {
 			writeLoggedOpenAIError(w, r, logger, verboseLogger, logRec, started, NewProxyError(ErrorInvalidRequest, "invalid Responses request JSON", ""))
@@ -56,6 +55,9 @@ func RegisterResponsesRoutes(mux *http.ServeMux, responsesRouter router.Router, 
 		if err != nil {
 			writeLoggedOpenAIError(w, r, logger, verboseLogger, logRec, started, NewProxyError(ErrorInvalidRequest, err.Error(), ""))
 			return
+		}
+		if !irReq.HasAudio() {
+			attachRequestTranscript(logger, &logRec, body)
 		}
 		irReq.ID = requestID
 		if irReq.Metadata == nil {

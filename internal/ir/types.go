@@ -14,11 +14,13 @@ const (
 	ContentTypeText       = "text"
 	ContentTypeImageURL   = "image_url"
 	ContentTypeInputImage = "input_image"
+	ContentTypeInputAudio = "input_audio"
 )
 
 const (
 	ModalityText  = "text"
 	ModalityImage = "image"
+	ModalityAudio = "audio"
 )
 
 const (
@@ -51,11 +53,12 @@ type Message struct {
 	Extra map[string]json.RawMessage
 }
 
-// ContentPart is one provider-neutral text or image input part.
+// ContentPart is one provider-neutral text, image or inline audio input part.
 type ContentPart struct {
 	Type     string
 	Text     string
 	ImageURL string
+	AudioURL string
 	Detail   string
 }
 
@@ -131,11 +134,26 @@ func (r Request) HasImages() bool {
 	return false
 }
 
+// HasAudio identifies uploads that must not use fallback or transcript logs.
+func (r Request) HasAudio() bool {
+	for _, m := range r.Messages {
+		for _, p := range m.Content {
+			if p.Type == ContentTypeInputAudio {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // InputModalities returns the unique modalities required by the request.
 func (r Request) InputModalities() []string {
 	modalities := []string{ModalityText}
 	if r.HasImages() {
 		modalities = append(modalities, ModalityImage)
+	}
+	if r.HasAudio() {
+		modalities = append(modalities, ModalityAudio)
 	}
 	return modalities
 }

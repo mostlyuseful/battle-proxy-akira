@@ -138,6 +138,11 @@ func codexMessageParts(message ir.Message) ([]codexContentPart, error) {
 				}
 				parts = append(parts, codexContentPart{Type: typ, Text: part.Text})
 			}
+		case ir.ContentTypeInputAudio:
+			if message.Role != ir.RoleUser || part.AudioURL == "" {
+				return nil, errors.New("invalid audio input")
+			}
+			parts = append(parts, codexContentPart{Type: openaiapi.ResponseInputContentTypeAudio, AudioURL: part.AudioURL})
 		case ir.ContentTypeImageURL, ir.ContentTypeInputImage:
 			if message.Role != ir.RoleUser || part.ImageURL == "" {
 				return nil, errors.New("image inputs require a user message and image URL")
