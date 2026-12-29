@@ -266,6 +266,25 @@ type codexContentPart struct {
 	Detail   string `json:"detail,omitempty"`
 }
 
+// Responses max_output_tokens and Chat max_completion_tokens share the IR
+// field. Legacy Chat max_tokens must not silently override a different cap.
+func codexOutputLimit(req ir.Request) (*int, error) {
+	limit := req.Params.MaxCompletionTokens
+	if req.HasAudio() && (req.Model != "gpt-6.3-astra" || req.Metadata["api"] != "responses" || limit == nil) {
+		return nil, errors.New("audio requires a bounded Astra Responses request")
+	}
+	if legacy := req.Params.MaxTokens; legacy != nil {
+		if limit != nil && *limit != *legacy {
+			return nil, errors.New("conflicting output token limits")
+		}
+		limit = legacy
+	}
+	if limit != nil && *limit < 1 {
+		return nil, errors.New("output token limit must be positive")
+	}
+	return limit, nil
+}
+
 func codexRequestFromIR(req ir.Request, defaultEffort ir.ReasoningEffort) (codexRequest, error) {
 	if strings.TrimSpace(req.Model) == "" || len(req.Messages) == 0 {
 		return codexRequest{}, errors.New("model and messages are required")
@@ -309,11 +328,9 @@ func codexRequestFromIR(req ir.Request, defaultEffort ir.ReasoningEffort) (codex
 	if instructionText == "" {
 		instructionText = codexDefaultInstruction
 	}
-	if req.HasAudio() {
-		if req.Model != "gpt-6.3-astra" || req.Metadata["api"] != "responses" || req.Params.MaxCompletionTokens == nil {
-			return codexRequest{}, errors.New("audio requires a bounded Astra Responses request")
-		}
-		options.MaxOutputTokens = req.Params.MaxCompletionTokens
+	options.MaxOutputTokens, err = codexOutputLimit(req)
+	if err != nil {
+		return codexRequest{}, err
 	}
 	options.Model, options.Instructions, options.Input = req.Model, instructionText, input
 	options.Store, options.Stream, options.Temperature, options.TopP = false, true, req.Params.Temperature, req.Params.TopP

@@ -69,14 +69,60 @@ func TestCodexResponsesCompletePostsStreamingResponsesRequest(t *testing.T) {
 	if _, ok := captured["reasoning"]; ok {
 		t.Fatal("unset effort should leave the upstream default intact")
 	}
-	if _, ok := captured["max_output_tokens"]; ok {
-		t.Fatal("request unexpectedly contains max_output_tokens")
+	if captured["max_output_tokens"] != float64(maxTokens) {
+		t.Fatalf("max_output_tokens = %v, want %d", captured["max_output_tokens"], maxTokens)
 	}
 	input := captured["input"].([]any)
 	content := input[0].(map[string]any)["content"].([]any)
 	image := content[1].(map[string]any)
 	if image["type"] != "input_image" || image["image_url"] != "data:image/png;base64,AA==" {
 		t.Fatalf("image part = %#v", image)
+	}
+}
+
+func TestCodexTextOutputLimits(t *testing.T) {
+	small, large, zero := 64, 2048, 0
+	for _, tc := range []struct {
+		name                  string
+		legacy, current, want *int
+		invalid               bool
+	}{
+		{"unset", nil, nil, nil, false},
+		{"legacy", &small, nil, &small, false},
+		{"current", nil, &large, &large, false},
+		{"matching", &small, &small, &small, false},
+		{"conflicting", &small, &large, nil, true},
+		{"zero", nil, &zero, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := textCodexRequest()
+			req.Params.MaxTokens, req.Params.MaxCompletionTokens = tc.legacy, tc.current
+			got, err := codexRequestFromIR(req, "")
+			if (err != nil) != tc.invalid {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.invalid {
+				return
+			}
+			body, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if fields["max_tokens"] != nil || fields["max_completion_tokens"] != nil {
+				t.Fatal("Chat fields leaked into Codex request")
+			}
+			if tc.want == nil {
+				if fields["max_output_tokens"] != nil {
+					t.Fatal("unset limit forwarded")
+				}
+			} else if string(fields["max_output_tokens"]) != fmt.Sprint(*tc.want) {
+				t.Fatalf("unexpected limit: %s", fields["max_output_tokens"])
+			}
+		})
 	}
 }
 

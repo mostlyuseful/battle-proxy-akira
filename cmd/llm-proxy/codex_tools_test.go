@@ -39,6 +39,7 @@ type codexFixtureRequest struct {
 	Model, Instructions string
 	Reasoning           struct{ Effort string }
 	FlatEffort          json.RawMessage `json:"reasoning_effort"`
+	MaxOutputTokens     int             `json:"max_output_tokens"`
 	Stream, Store       bool
 	Choice              string `json:"tool_choice"`
 	Parallel            *bool  `json:"parallel_tool_calls"`
@@ -55,7 +56,7 @@ type codexFixtureRequest struct {
 }
 
 func (r codexFixtureRequest) validOptions() bool {
-	return r.Reasoning.Effort == "xhigh" && r.FlatEffort == nil && r.Model == "fixture-codex" && r.Stream && !r.Store && r.Instructions != "" && r.Parallel != nil && !*r.Parallel && len(r.Tools) == 1 && r.Tools[0].Type == "function" && r.Tools[0].Name == "record_color"
+	return r.MaxOutputTokens == 2048 && r.Reasoning.Effort == "xhigh" && r.FlatEffort == nil && r.Model == "fixture-codex" && r.Stream && !r.Store && r.Instructions != "" && r.Parallel != nil && !*r.Parallel && len(r.Tools) == 1 && r.Tools[0].Type == "function" && r.Tools[0].Name == "record_color"
 }
 
 func serveCodexToolFixture(w http.ResponseWriter, r *http.Request) error {

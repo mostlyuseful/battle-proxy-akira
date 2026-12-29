@@ -227,8 +227,12 @@ results. Reasoning effort is supported; reasoning history and built-in tools are
 ```
 
 The adapter forwards text, image inputs, and function-tool history through the
-Codex Responses API. It omits output-token limits rejected by the Codex backend
-and does not forward unknown endpoint-specific request fields.
+Codex Responses API. It forwards Responses `max_output_tokens` and Chat
+`max_completion_tokens` (or legacy `max_tokens`) as `max_output_tokens`.
+Limits must be positive; conflicting Chat limits return HTTP 400. Without
+a limit the field is omitted. Reasoning tokens count toward this budget.
+The proxy does not strip the limit on rejection or forward unknown
+endpoint-specific fields. Actual enforcement depends on the upstream model.
 
 ### `auth` (provider token source)
 
@@ -369,7 +373,7 @@ the validated text. Missing/invalid output usage or an overrun fails
 closed. Incomplete results remain incomplete. This is not a local billing
 cap: only the upstream can constrain generation. Some Codex routes reject
 this parameter or audio; a catalog entry is not evidence of support.
-Existing text/image Codex requests retain their prior parameter behavior.
+Text and image inputs do not use the audio-specific buffering or 1024-token ceiling.
 
 ## Native function-calling transport
 

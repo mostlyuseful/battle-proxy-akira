@@ -2,6 +2,11 @@
 
 ## Decisions
 
+### Codex text and image output limits
+
+- Direct Codex Astra probe, `store:false`, streaming, no retries: a long text request and a synthetic PNG description each ended at exactly 64 output tokens with `response.incomplete` / `max_output_tokens` (9 and 44 reasoning tokens respectively). This verifies Astra on those two inputs, not every model. `internal/provider/codex_responses.go` now forwards explicit caps for all Codex requests; the separate audio restrictions remain in force.
+- Requested follow-up: repeat both checks on the other three configured Codex models once a six-call live budget is confirmed. Record HTTP status, terminal reason and output usage; HTTP 200 alone does not establish enforcement. No uncapped fallback.
+
 ### Recovery after an offline boot
 
 - A service can start before usable connectivity despite `network-online.target`. A reload restored the missing dynamic models; the original upstream error was not logged. The offline CLI regression in `cmd/llm-proxy/discovery_test.go` reproduced the missing automatic retry with a local 503, not a live provider.
