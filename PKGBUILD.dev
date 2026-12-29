@@ -1,0 +1,34 @@
+# Build the current checkout with: makepkg -p PKGBUILD.dev
+# Keep the regular package identity, dependencies and pacman backup policy.
+source "$startdir/PKGBUILD"
+unset -f pkgver
+unset source sha256sums
+makedepends+=(git)
+
+# Compute this at load time so makepkg never rewrites either build script.
+pkgver="0.0.0.r$(git -C "$startdir" rev-list --count HEAD).g$(git -C "$startdir" rev-parse --short HEAD).local"
+BUILDDIR="$startdir/.tmp/makepkg-dev"
+
+build() {
+  cd "$startdir"
+  CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off go build -trimpath -buildvcs=true -o "$srcdir/llm-proxy" ./cmd/llm-proxy
+}
+
+check() {
+  cd "$startdir"
+  CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off LLM_PROXY_LIVE_TEST=0 go test -count=1 ./cmd/... ./internal/...
+}
+
+package() {
+  cd "$startdir"
+  install -Dm755 "$srcdir/llm-proxy" "$pkgdir/usr/bin/battle-proxy-akira"
+  install -Dm640 config.example.json "$pkgdir/etc/battle-proxy-akira/config.json"
+  install -Dm644 packaging/systemd/battle-proxy-akira.service \
+    "$pkgdir/usr/lib/systemd/system/battle-proxy-akira.service"
+  install -Dm644 packaging/sysusers/battle-proxy-akira.conf \
+    "$pkgdir/usr/lib/sysusers.d/battle-proxy-akira.conf"
+  install -Dm644 packaging/tmpfiles.d/battle-proxy-akira.conf \
+    "$pkgdir/usr/lib/tmpfiles.d/battle-proxy-akira.conf"
+  install -Dm644 README.md \
+    "$pkgdir/usr/share/doc/battle-proxy-akira/README.md"
+}
