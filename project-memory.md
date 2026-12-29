@@ -5,7 +5,7 @@
 ### Codex text and image output limits
 
 - Direct Codex Astra probe, `store:false`, streaming, no retries: a long text request and a synthetic PNG description each ended at exactly 64 output tokens with `response.incomplete` / `max_output_tokens` (9 and 44 reasoning tokens respectively). This verifies Astra on those two inputs, not every model. `internal/provider/codex_responses.go` now forwards explicit caps for all Codex requests; the separate audio restrictions remain in force.
-- Requested follow-up: repeat both checks on the other three configured Codex models once a six-call live budget is confirmed. Record HTTP status, terminal reason and output usage; HTTP 200 alone does not establish enforcement. No uncapped fallback.
+- Six additional direct calls, no retries, same 64-token cap: 40 sentences on the water cycle or a description of a synthetic 384×384 PNG. Luna (`gpt-6-luna`) and Sol (`gpt-6.2-sol`) each returned HTTP 200, `response.incomplete` / `max_output_tokens`, 64 output tokens (0 reasoning) on both inputs. Terra (`gpt-6.2-terra`) returned HTTP 400 on both, no usage. Both errors matched an unsupported/unknown-parameter check but neither mentioned `max_output_tokens`; the exact detail was not retained. Terra support is unresolved, not disproved. Budget exhausted; a separately authorized capped text probe retaining the sanitized error detail would distinguish a model/access rejection from a parameter rejection. Do not retry uncapped.
 
 ### Recovery after an offline boot
 
